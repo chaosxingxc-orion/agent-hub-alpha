@@ -45,3 +45,21 @@ func OKey(o *ledger.LogicalExecution) (key string, ok bool) {
 func LegacyAttemptKey(opID string) string {
 	return "a1:" + opID
 }
+
+// LogicalKey returns the logical execution the machine PERSISTED at adoption
+// for an attempt handle — the pin side of bind-at-commit. The host derives
+// its authority key from what adoption wrote down, never from a caller's
+// re-declaration at commit time (a self-report is what B0-RV-02 refused);
+// the caller may only cross-check against it. The returned value is a copy
+// (the R8 M-2 output-direction rule: a mutating caller must not reach the
+// machine's pin).
+func (m *Machine) LogicalKey(op string) (*ledger.LogicalExecution, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, ok := m.ops[op]
+	if !ok || st.identity.LogicalExecution == nil {
+		return nil, false
+	}
+	cp := *st.identity.LogicalExecution
+	return &cp, true
+}
