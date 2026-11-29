@@ -36,7 +36,8 @@
         },
         "operation_id": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "The attempt handle (a). The prefixes o1: and a1: are RESERVED for the durable authority-key namespaces (W5): an operation_id carrying one would collide with a stored authority key on the query face, so the adoption machine (go/internal/adopt) rejects it. This stays a Go-level guard, not a schema constraint: the event-ledger identity shape is shared in lockstep and must keep validating pre-W5 ledgers."
         },
         "logical_execution": {
           "type": "object",

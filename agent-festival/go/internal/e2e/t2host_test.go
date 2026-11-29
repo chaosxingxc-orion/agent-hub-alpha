@@ -64,8 +64,9 @@ type storedResult struct {
 	// authority — the store self-proves the o-keying instead of trusting
 	// the call site; a row written without a claim gets the key stamped at
 	// persist time.
-	Logical   string `json:"logical,omitempty"`
-	AttemptID string `json:"attempt_id,omitempty"`
+	Logical    string   `json:"logical,omitempty"`
+	AttemptID  string   `json:"attempt_id,omitempty"`
+	AttemptIDs []string `json:"attempt_ids,omitempty"`
 }
 
 // resultStore is the T2 host's persistence for node results. It is NOT the
@@ -93,7 +94,85 @@ func newResultStore(dir string) (*resultStore, error) {
 	if err := json.Unmarshal(raw, &rs.data); err != nil {
 		return nil, fmt.Errorf("[T2.RESULT_STORE] corrupt result store: %v", err)
 	}
+	// Migrate pre-W5 bare-key rows into the a1: alias namespace: the old
+	// operation_id becomes the sealed attempt handle, and the row key becomes
+	// its explicit a1: mapping. Mapping is not promotion — the row never
+	// enters o1: dedup. A legacy key that already spells a reserved namespace
+	// is ambiguous (it can equal a new derived key); fail loud instead of
+	// silently merging two operations.
+	migrated := false
+	next := make(map[string]storedResult, len(rs.data))
+	for key, row := range rs.data {
+		if row.Logical == "" && len(row.attemptIDs()) == 0 {
+			if strings.HasPrefix(key, adopt.OKeyPrefix) || strings.HasPrefix(key, adopt.LegacyAttemptPrefix) {
+				return nil, fmt.Errorf("[T2.RESULT_STORE] legacy row key %q uses a reserved authority namespace without a seal — migrate the store explicitly (W5: a pre-W5 bare key can spell a derived a1:/o1: key and silently merge two operations)", key)
+			}
+			newKey := adopt.LegacyAttemptKey(key)
+			if _, exists := rs.data[newKey]; exists {
+				return nil, fmt.Errorf("[T2.RESULT_STORE] legacy row %q maps to %q which already exists — store collision; migrate the store explicitly", key, newKey)
+			}
+			row.Logical = newKey
+			row.AttemptID = key
+			next[newKey] = row
+			migrated = true
+			continue
+		}
+		next[key] = row
+	}
+	if migrated {
+		rs.data = next
+		if err := rs.persistLocked(next); err != nil {
+			return nil, fmt.Errorf("[T2.RESULT_STORE] legacy migration write failed: %v", err)
+		}
+	}
 	return rs, nil
+}
+
+// attemptIDs returns the deduped set of attempt handles sealed to this row:
+// the primary AttemptID (pre-W5 shape) plus the growth list AttemptIDs.
+func (r storedResult) attemptIDs() []string {
+	out := make([]string, 0, len(r.AttemptIDs)+1)
+	if r.AttemptID != "" {
+		out = append(out, r.AttemptID)
+	}
+	for _, id := range r.AttemptIDs {
+		if id != "" && !containsString(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// hasAttempt reports whether id is sealed to this row. The seal is the row's
+// own reverse index: no external routing table to keep in sync or restore.
+func (r storedResult) hasAttempt(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, a := range r.attemptIDs() {
+		if a == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *storedResult) sealAttempts(ids []string) {
+	for _, id := range ids {
+		if id == "" || r.hasAttempt(id) {
+			continue
+		}
+		r.AttemptIDs = append(r.AttemptIDs, id)
+	}
+}
+
+func containsString(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // put writes a formal result under the durable AUTHORITY key (W5 restatement):
@@ -122,10 +201,11 @@ func (rs *resultStore) put(key string, r storedResult) error {
 	if r.Logical != "" && r.Logical != key {
 		return fmt.Errorf("ErrKeySealMismatch: put key %q contradicts the row's attested authority %q — the authority key is derived, not declared", key, r.Logical)
 	}
-	if r.AttemptID != "" {
+	incoming := r.attemptIDs()
+	for _, id := range incoming {
 		for existing, row := range rs.data {
-			if row.AttemptID == r.AttemptID && existing != key {
-				return fmt.Errorf("ErrAttemptClaimConflict: attempt %q already holds a formal row under key %q — re-claiming it under %q would mint a second authority for one attempt", r.AttemptID, existing, key)
+			if row.hasAttempt(id) && existing != key {
+				return fmt.Errorf("ErrAttemptClaimConflict: attempt %q already holds a formal row under key %q — re-claiming it under %q would mint a second authority for one attempt", id, existing, key)
 			}
 		}
 	}
@@ -134,13 +214,42 @@ func (rs *resultStore) put(key string, r storedResult) error {
 		if prev.CmdDigest != r.CmdDigest {
 			return fmt.Errorf("ErrAlreadyCommitted: authority key %q already has a committed result bound to kappa %q — re-put with kappa %q conflicts (CommittedResults(o)<=1; changed material never overwrites; same-material retry takes the reuse path)", key, prev.CmdDigest, r.CmdDigest)
 		}
-		return nil // reuse: the committed row stays byte-identical
+		// Reuse: the payload (receipt/facts) stays immutable, but every
+		// attempt that legally reused the row is added to its seal set, so
+		// the row remains queryable by each attempt's own handle.
+		var fresh []string
+		for _, id := range incoming {
+			if !prev.hasAttempt(id) {
+				fresh = append(fresh, id)
+			}
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		next := make(map[string]storedResult, len(rs.data))
+		for k, v := range rs.data {
+			next[k] = v
+		}
+		row := prev
+		row.sealAttempts(fresh)
+		if row.AttemptID == "" && len(row.AttemptIDs) > 0 {
+			row.AttemptID = row.AttemptIDs[0]
+		}
+		next[key] = row
+		return rs.persistLocked(next)
 	}
 	next := make(map[string]storedResult, len(rs.data)+1)
 	for k, v := range rs.data {
 		next[k] = v
 	}
 	next[key] = r
+	return rs.persistLocked(next)
+}
+
+// persistLocked writes next durably, then publishes it as rs.data. The caller
+// holds rs.mu. Persistence precedes publication: a failed write leaves the
+// in-memory read faces on the previous map (the G3 ordering discipline).
+func (rs *resultStore) persistLocked(next map[string]storedResult) error {
 	raw, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
@@ -183,19 +292,20 @@ func (rs *resultStore) get(handle string) (storedResult, bool) {
 }
 
 // resolveLocked maps any host handle — an authority key (o1:/a1:), a legacy
-// bare-key injection, or an attempt id — to (row, key, found). Direct key
-// hits first (dumb fixture surface); attempt ids resolve THROUGH THE ROW'S
-// OWN SEAL (AttemptID), not through a routing table: one namespace, one
-// truth, nothing to keep in sync or restore. Deterministic under map order
-// via sortedKeys.
+// bare-key injection, or an attempt id — to (row, key, found). Attempt ids
+// resolve THROUGH THE ROW'S OWN SEAL (AttemptID/AttemptIDs) first: a handle
+// may be a late attempt that reused an existing authority row, so the key
+// fallback (dumb fixture surface / legacy bare keys) comes second. No
+// external routing table: the seal set is persisted inside the row.
+// Deterministic under map order via sortedKeys.
 func (rs *resultStore) resolveLocked(handle string) (storedResult, string, bool) {
-	if r, ok := rs.data[handle]; ok {
-		return r, handle, true
-	}
 	for _, k := range sortedKeys(rs.data) {
-		if v := rs.data[k]; v.AttemptID != "" && v.AttemptID == handle {
+		if v := rs.data[k]; v.hasAttempt(handle) {
 			return v, k, true
 		}
+	}
+	if r, ok := rs.data[handle]; ok {
+		return r, handle, true
 	}
 	return storedResult{}, "", false
 }
@@ -573,7 +683,7 @@ func (h *t2Host) reopen() *t2Host {
 // records the real one. R12' review found this MAJOR; this is the fix).
 func requestForT2(op, revision, evidence, digest, brID string) *adopt.Request {
 	return &adopt.Request{
-		AdoptionVersion: "0.2.0",
+		AdoptionVersion:  "0.2.0",
 		Identity:         ledger.Identity{BusinessRequestID: brID, EvaluationRevision: revision, OperationID: op},
 		Versions:         ledger.Versions{Evidence: evidence, Rule: "rule-credit-v1", Model: "s1-standin", Readout: "r-1", Policy: "p-1"},
 		PayloadDigest:    digest,

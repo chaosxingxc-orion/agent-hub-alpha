@@ -17,6 +17,7 @@ package e2e
 //   drop the pin cross-check               -> self-report probe red
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -278,5 +279,142 @@ func TestW5_ReconcileServesByMaterialNotReceipt(t *testing.T) {
 	if !committed || !byInput || byReceipt {
 		t.Fatalf("committed=%v serve_by_material=%v serve_by_receipt=%v, want true/true/false",
 			committed, byInput, byReceipt)
+	}
+}
+
+// B1 permanent probe: a client-chosen handle equal to another row's authority
+// key is refused at adoption; the victim row stays intact. With the prefixes
+// reserved, the handle/key collision is unrepresentable instead of resolved
+// by lookup order.
+func TestW5_ReservedHandleCannotShadowAuthorityKey(t *testing.T) {
+	h := newT2Host(t, t.TempDir())
+	h.adoptAndDispatch("victim", "er-1", "ev-1", digestHex('a'), "br-v",
+		"receipt-victim", []string{"victim=1"})
+	out := h.adoptAndDispatchO("a1:victim", "er-1", "ev-1", digestHex('a'), "br-a",
+		"receipt-attacker", []string{"attacker=1"}, w5O("0"))
+	if out.Status != "rejected" || !strings.Contains(out.Detail, "reserved") {
+		t.Fatalf("reserved-prefix handle adoption = %q / %q, want rejected with reserved-prefix detail", out.Status, out.Detail)
+	}
+	r, ok := h.store.get("victim")
+	if !ok || r.Receipt != "receipt-victim" {
+		t.Fatalf("victim row changed after the refused alias handle: %+v ok=%v", r, ok)
+	}
+}
+
+// B1 write/load-side twin: a pre-W5 bare key that spells a reserved
+// namespace must fail loud at load instead of silently merging with a new
+// derived a1:/o1: row.
+func TestW5_LegacyReservedKeyFailsLoud(t *testing.T) {
+	dir := t.TempDir()
+	legacy := map[string]storedResult{
+		"a1:x": {Receipt: "legacy", CmdDigest: "k"},
+	}
+	raw, err := json.MarshalIndent(legacy, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "t2-results.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newResultStore(dir); err == nil || !strings.Contains(err.Error(), "reserved") {
+		t.Fatalf("legacy reserved-namespace key load = %v, want fail-loud reserved error", err)
+	}
+}
+
+// M1 permanent probe: a late attempt that legally reuses an authority row is
+// sealed to that row and stays queryable by its own handle. The payload stays
+// immutable; only the attempt seal set grows.
+func TestW5_LateAttemptReuseIsQueryable(t *testing.T) {
+	h := newT2Host(t, t.TempDir())
+	o := w5O("0")
+	h.adoptAndDispatchO("attempt-1", "er-1", "ev-1", digestHex('a'), "br-late",
+		"receipt-a1", []string{"f=1"}, o)
+	if out := h.completeNode("attempt-1"); out.Status != "completed" {
+		t.Fatalf("complete attempt-1: %+v", out)
+	}
+	h2 := h.reopen()
+	h2.adoptAndDispatchO("attempt-2", "er-1", "ev-1", digestHex('a'), "br-late",
+		"receipt-a2-LATE", []string{"f=2"}, o)
+	if out := h2.completeNode("attempt-2"); out.Status != "completed" {
+		t.Fatalf("complete attempt-2: %+v", out)
+	}
+	if len(h2.store.data) != 1 {
+		t.Fatalf("late attempt minted a second row: %d", len(h2.store.data))
+	}
+	served, err := h2.nodeEntry("attempt-2", chainGrants())
+	if err != nil {
+		t.Fatalf("completed late attempt is not queryable by its handle: %v", err)
+	}
+	if served.Receipt != "receipt-a1" || served.Facts[0] != "f=1" {
+		t.Fatalf("late attempt mutated the committed payload: %+v", served)
+	}
+}
+
+// B1/M1 migration twin: a pre-W5 bare-key row migrates into the a1: alias
+// namespace (readable by its old handle), and a new no-o attempt under the
+// same handle lands on the same mapped row instead of minting a second one.
+func TestW5_LegacyBareKeyMigratesToA1(t *testing.T) {
+	dir := t.TempDir()
+	legacy := map[string]storedResult{
+		"op-x": {Receipt: "legacy", CmdDigest: "k"},
+	}
+	raw, err := json.MarshalIndent(legacy, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "t2-results.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := newResultStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := rs.get("op-x")
+	if !ok || r.Receipt != "legacy" || r.Logical != "a1:op-x" || r.AttemptID != "op-x" {
+		t.Fatalf("legacy row did not migrate to a1:op-x with its handle sealed: %+v ok=%v", r, ok)
+	}
+	if _, ok := rs.data["a1:op-x"]; !ok {
+		t.Fatal("migrated row is not stored under its a1: key")
+	}
+	// reopen: migration is durable; the old bare key is gone
+	rs2, err := newResultStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rs2.data["op-x"]; ok {
+		t.Fatal("legacy bare key survived the durable migration")
+	}
+	r2, ok := rs2.get("op-x")
+	if !ok || r2.Receipt != "legacy" {
+		t.Fatalf("migrated row not readable after reopen: %+v ok=%v", r2, ok)
+	}
+}
+
+// M1/G3 failure-path twin: a failed durable write on the reuse path must not
+// publish the new attempt seal in memory (persistence precedes publication).
+func TestW5_FailedReuseWriteLeavesAttemptUnsealed(t *testing.T) {
+	dir := t.TempDir()
+	rs, err := newResultStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.put("o1:reuse", storedResult{Receipt: "r", CmdDigest: "k", AttemptID: "attempt-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(rs.path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rs.path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err = rs.put("o1:reuse", storedResult{Receipt: "r2", CmdDigest: "k", AttemptID: "attempt-2"})
+	if err == nil {
+		t.Fatal("failed reuse write must surface as an error")
+	}
+	if rs.data["o1:reuse"].hasAttempt("attempt-2") {
+		t.Fatal("failed reuse write published the attempt seal in memory")
+	}
+	if _, ok := rs.get("attempt-2"); ok {
+		t.Fatal("failed reuse write must not make the attempt queryable")
 	}
 }

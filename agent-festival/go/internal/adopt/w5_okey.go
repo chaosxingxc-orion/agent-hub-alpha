@@ -8,6 +8,16 @@ import (
 	"github.com/openjiuwen/agent-festival/go/internal/rfc8785"
 )
 
+const (
+	// OKeyPrefix marks the o1: authority-key generation. Operation ids
+	// carrying it are refused at adoption: the handle namespace and the
+	// derived-key namespace must stay disjoint (a handle that spells a key
+	// would shadow another row on the query face).
+	OKeyPrefix = "o1:"
+	// LegacyAttemptPrefix marks the a1: migration alias namespace.
+	LegacyAttemptPrefix = "a1:"
+)
+
 // OKey derives the durable AUTHORITY key of a logical execution o (W5
 // restatement): the single identity by which formal results are deduped,
 // conflicted and queried. Shape copies Digest below — JCS canonicalization
@@ -33,7 +43,7 @@ func OKey(o *ledger.LogicalExecution) (key string, ok bool) {
 	if err != nil {
 		return "", false
 	}
-	return fmt.Sprintf("o1:%x", sha256.Sum256(b)), true
+	return fmt.Sprintf("%s%x", OKeyPrefix, sha256.Sum256(b)), true
 }
 
 // LegacyAttemptKey maps an attempt that carries no logical execution to the
@@ -43,7 +53,7 @@ func OKey(o *ledger.LogicalExecution) (key string, ok bool) {
 // An a1: key and an o1: key never dedupe each other, and operation_id
 // never participates in an o1: judgment — mapping is not promotion.
 func LegacyAttemptKey(opID string) string {
-	return "a1:" + opID
+	return LegacyAttemptPrefix + opID
 }
 
 // LogicalKey returns the logical execution the machine PERSISTED at adoption
