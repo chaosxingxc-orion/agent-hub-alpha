@@ -1,0 +1,47 @@
+package adopt
+
+import (
+	"crypto/sha256"
+	"fmt"
+
+	"github.com/openjiuwen/agent-festival/go/internal/ledger"
+	"github.com/openjiuwen/agent-festival/go/internal/rfc8785"
+)
+
+// OKey derives the durable AUTHORITY key of a logical execution o (W5
+// restatement): the single identity by which formal results are deduped,
+// conflicted and queried. Shape copies Digest below — JCS canonicalization
+// of the four fields, sha256, hex — prefixed with the key generation "o1:"
+// so the migration namespace stays visibly distinct in any shared key
+// surface. No new format family: same canonicalizer, same digest form.
+//
+// The tuple is atomic (schema M-1, 邢 GC#2 verbatim): nil or any empty
+// field yields no key. Callers must then refuse or map explicitly
+// (LegacyAttemptKey) — a partial tuple must never be hashed into an
+// authority key.
+func OKey(o *ledger.LogicalExecution) (key string, ok bool) {
+	if o == nil || o.TaskID == "" || o.GraphVersion == "" ||
+		o.NodePath == "" || o.IterationPath == "" {
+		return "", false
+	}
+	b, err := rfc8785.Canonicalize(map[string]any{
+		"task_id":        o.TaskID,
+		"graph_version":  o.GraphVersion,
+		"node_path":      o.NodePath,
+		"iteration_path": o.IterationPath,
+	})
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("o1:%x", sha256.Sum256(b)), true
+}
+
+// LegacyAttemptKey maps an attempt that carries no logical execution to the
+// migration alias namespace "a1:". Ruling reading (169 §二.1, 邢 "拒绝或被
+// 映射"): the legacy shape is MAPPED, kept readable and writable inside its
+// own namespace, while the o1: namespace stays the only dedup authority.
+// An a1: key and an o1: key never dedupe each other, and operation_id
+// never participates in an o1: judgment — mapping is not promotion.
+func LegacyAttemptKey(opID string) string {
+	return "a1:" + opID
+}
