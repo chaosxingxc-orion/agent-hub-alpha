@@ -17,11 +17,40 @@ package e2e
 //   drop the pin cross-check               -> self-report probe red
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/openjiuwen/agent-festival/go/internal/ledger"
 )
+
+// G3 (absorbed slice of !35): persistence precedes publication. When the
+// durable write fails, the read faces must not show the row. The full
+// failure matrix (partial writes, torn tails, kill windows) is MR !35's
+// charter — this pin only guards the ORDERING decision made here.
+func TestW5_FailedWriteLeavesNoPhantom(t *testing.T) {
+	dir := t.TempDir()
+	rs, err := newResultStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// deterministic failure: the rename target is a directory (non-empty),
+	// so os.Rename can never succeed — confined to this test's temp dir
+	if err := os.Mkdir(filepath.Join(dir, "t2-results.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rs.put("o1:phantom", storedResult{Receipt: "r", CmdDigest: "k"}); err == nil {
+		t.Fatal("durable write failure must surface as an error, not a silent success")
+	}
+	if len(rs.data) != 0 {
+		t.Fatalf("failed write published %d phantom rows — write/sync/rename must "+
+			"precede the in-memory flip (query/get would serve a committed-but-undurable row)", len(rs.data))
+	}
+	if c, _, _ := rs.queryForReconciliation("o1:phantom", "k"); c {
+		t.Fatal("query must answer not-committed after a failed durable write")
+	}
+}
 
 func w5O(iter string) *ledger.LogicalExecution {
 	return &ledger.LogicalExecution{TaskID: "T1", GraphVersion: "g1",
