@@ -1,0 +1,32 @@
+{
+  "adoption_version": "0.2.0",
+  "identity": {
+    "business_request_id": "br-a009",
+    "operation_id": "op-credit-9",
+    "evaluation_revision": "er-1",
+    "logical_execution": {
+      "task_id": "T1",
+      "graph_version": "g1",
+      "node_path": "workflow/collection/n3",
+      "iteration_path": "loop:1/branch:B/iter:2"
+    },
+    "execution_generation": 0
+  },
+  "versions": {
+    "evidence": "ev-9",
+    "rule": "rule-credit-v3",
+    "model": "kev-9b",
+    "readout": "readout-v2",
+    "policy": "policy-adopt-v1"
+  },
+  "payload_digest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+  "grants_at_decision": [
+    {
+      "kind": "data",
+      "selector": "ledger://credit/a009",
+      "actions": ["read"],
+      "effect": "reversible"
+    }
+  ],
+  "_expect": "ACCEPT: canonical new-shape request — full atomic logical_execution (o four-tuple, W5/RV-05 acceptance pin) plus generation; the durable authority input for formal results"
+}
