@@ -68,6 +68,34 @@ func floatSyntax(doc map[string]any) []string {
 }
 
 // accountabilityEqual compares the optional triples by value.
+// identityEq compares two identities field-wise. Struct != is unusable
+// here: Identity holds pointer fields (the batch-0 structured keys,
+// *LogicalExecution and *int) and Errors() re-decodes the document through
+// JSON before the cross-event checks, so value-equal attributions arrive as
+// distinct pointers — the machine would refuse to open its own ledger the
+// first time an o1: durable commit stamps logical_execution on an event
+// chain. Pointer-free shapes (all batch-0 fixtures) compare identically
+// under both forms; this only repairs the pointer-bearing case.
+func identityEq(a, b Identity) bool {
+	if a.BusinessRequestID != b.BusinessRequestID || a.EvaluationRevision != b.EvaluationRevision ||
+		a.OperationID != b.OperationID {
+		return false
+	}
+	if (a.LogicalExecution == nil) != (b.LogicalExecution == nil) {
+		return false
+	}
+	if a.LogicalExecution != nil && *a.LogicalExecution != *b.LogicalExecution {
+		return false
+	}
+	if (a.ExecutionGeneration == nil) != (b.ExecutionGeneration == nil) {
+		return false
+	}
+	if a.ExecutionGeneration != nil && *a.ExecutionGeneration != *b.ExecutionGeneration {
+		return false
+	}
+	return true
+}
+
 func accountabilityEqual(a, b *Accountability) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -374,7 +402,7 @@ func Errors(doc map[string]any) []string {
 			// audit trail through the very channel the effect rule guards;
 			// the same divergence check applies.
 			if p, has := pins[op]; has {
-				if e.Identity != p.identity || e.Versions != p.versions ||
+				if !identityEq(e.Identity, p.identity) || e.Versions != p.versions ||
 					!accountabilityEqual(e.Accountability, p.accountability) {
 					errs = append(errs, fmt.Sprintf("[LEDGER.ATTRIBUTION_DIVERGENCE] events/%d: %s event's attribution (identity/versions/accountability) differs from the adopted pin for operation %q — the machine stamps the winner's pin on every effect and control event; a divergence is a bypass write, not a machine transition", i, e.EventType, op))
 				}
