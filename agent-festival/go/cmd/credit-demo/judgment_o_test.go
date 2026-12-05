@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/openjiuwen/agent-festival/go/internal/ledger"
 )
 
 // The judgment adoption identity must be the node execution instance o (four
@@ -192,5 +194,48 @@ func TestStorageFailureDuringSecondNodeJudgmentStaysFailClosed(t *testing.T) {
 	}
 	if got.Decision == nil {
 		t.Fatal("the published node's decision must survive")
+	}
+}
+
+// The winner event's content check: a decision whose digest differs from its
+// adopted event must block even when the formatted output still matches (the
+// case field rides the digest, not the operator-facing output).
+func TestReconciliationBindsDecisionContentToTheAdoptedEvent(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "bound")); err != nil {
+		t.Fatalf("judgment: %v", err)
+	}
+	s.st.Runs[r.ID].Decision["case"] = "C999"
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	s2 := e.open()
+	got, _, _ := s2.RunByID(r.ID)
+	if got.Status != "blocked" || got.Blocked == nil || got.Blocked.Code != "RECONCILIATION_REQUIRED" {
+		t.Fatalf("a decision diverging from its adopted event must block: %s %+v", got.Status, got.Blocked)
+	}
+}
+
+// The two shapes of the adopted-event criterion that the service API cannot
+// reach through one run: events without a single adopted event, and adopted
+// events that belong to another node's o while the decision points nowhere.
+func TestAdoptedEventCriterionShapes(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	conflict := ledger.Event{EventType: "adoption", Identity: ledger.Identity{OperationID: "o-x"},
+		Outcome: ledger.Outcome{Status: "conflict"}}
+	if issue := s.checkAdoptedEvents(r, []ledger.Event{conflict}); issue == nil || issue.cause != "ADOPTION_MISSING" {
+		t.Fatalf("no adopted event must be ADOPTION_MISSING, got %+v", issue)
+	}
+	adopted := ledger.Event{EventType: "adoption", Identity: ledger.Identity{OperationID: "o-y"},
+		Idempotency: &ledger.Idempotency{OperationID: "o-y", PayloadDigest: "sha256:x"},
+		Outcome:     ledger.Outcome{Status: "adopted"}}
+	if issue := s.checkAdoptedEvents(r, []ledger.Event{adopted}); issue == nil || issue.cause != "DECISION_MISMATCH" {
+		t.Fatalf("an adopted event away from the decision op must be DECISION_MISMATCH, got %+v", issue)
 	}
 }
