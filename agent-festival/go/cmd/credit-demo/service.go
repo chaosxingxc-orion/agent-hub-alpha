@@ -1008,8 +1008,12 @@ func (o nodeExecution) operationID() string {
 }
 
 // logicalExecution is o in the ledger's structured form, a new value per call.
-// The adoption machine keeps the identity it is given, so a value shared
-// between requests would let a later request rewrite an earlier event's o.
+// The adoption machine keeps the identity it is given, pointer fields
+// included, and stamps it on that operation's later effect events. A value
+// shared between requests would let a later request change the o that an
+// earlier operation's effect events carry. Those events would then differ
+// from its adopted event, and the ledger's attribution check would reject
+// the file on reopen.
 func (o nodeExecution) logicalExecution() *ledger.LogicalExecution {
 	return &ledger.LogicalExecution{TaskID: o.taskID, GraphVersion: o.graphVersion,
 		NodePath: o.nodePath, IterationPath: o.iterationPath}

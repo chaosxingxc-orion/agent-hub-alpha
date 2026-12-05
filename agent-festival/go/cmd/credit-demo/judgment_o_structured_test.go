@@ -224,6 +224,73 @@ func TestTamperedStructuredOBlocksAtStartup(t *testing.T) {
 	}
 }
 
+// editedOShapes are the shapes of an edited structured o on a ledger that
+// holds an adoption event and two effect events: the lines edited, the value
+// written, and the cause the run must block with.
+var editedOShapes = []struct {
+	which string
+	lines []int
+	to    string
+	want  string
+}{
+	{"adopted alone", []int{0}, "edited", "LEDGER_UNREADABLE"},
+	{"one effect alone", []int{1}, "edited", "LEDGER_UNREADABLE"},
+	{"all to an invalid value", []int{0, 1, 2}, "", "LEDGER_UNREADABLE"},
+	{"all to another valid value", []int{0, 1, 2}, "edited", "LEDGER_SNAPSHOT_MISMATCH"},
+}
+
+// The guards the deploy README names for an edited structured o, on a ledger
+// that holds an adoption event and two effect events. The ledger checker
+// compares each operation's effect events with its adopted event. An edit of
+// the adopted event alone, or of one effect event alone, leaves them at
+// odds, and the checker refuses the file when it is opened. An invalid value
+// is refused there too. An edit of every event to another valid value keeps
+// them equal: the checker passes the file, and the replay of the adoption
+// snapshot stops the run.
+func TestEditedStructuredOGuardDependsOnConsistency(t *testing.T) {
+	field := `"node_path":"judge"`
+	for _, tc := range editedOShapes {
+		e := newAR04(t, false)
+		s := e.open()
+		_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+		job := leaseForRun(t, s, r)
+		publishEvidence(t, s, job)
+		if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "dispatched")); err != nil {
+			t.Fatal(err)
+		}
+		s.bank.TerminalDelay = 0
+		if _, err := s.Effect(r.ID, job.Token, "submit"); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(e.dir, "runs", r.ID, "adopt.jsonl")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("%s: want an adoption event and two effect events, got %d", tc.which, len(lines))
+		}
+		for _, i := range tc.lines {
+			if !strings.Contains(lines[i], field) {
+				t.Fatalf("%s: line %d carries no structured o: nothing to edit", tc.which, i)
+			}
+			lines[i] = strings.Replace(lines[i], field, `"node_path":"`+tc.to+`"`, 1)
+		}
+		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, _, ok := e.open().RunByID(r.ID)
+		if !ok {
+			t.Fatalf("%s: the run disappeared after the edit", tc.which)
+		}
+		if got.Blocked == nil || got.Blocked.Cause != tc.want {
+			t.Fatalf("%s: want the startup blocked with %s: status=%s", tc.which, tc.want, got.Status)
+		}
+		t.Logf("edited %s: blocked with %s", tc.which, got.Blocked.Cause)
+	}
+}
+
 // assertAdoptedCarryStructuredO checks that every adopted event of the run
 // carries a structured o whose task is the run and whose node is a judge.
 func assertAdoptedCarryStructuredO(t *testing.T, runID string, events []ledger.Event) {
