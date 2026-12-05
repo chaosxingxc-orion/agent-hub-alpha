@@ -108,6 +108,7 @@ type ar04Env struct {
 	orch string
 	spec string
 	mdl  string
+	svc  *Service // the copy now open on dir; a restart stops it first
 }
 
 func newAR04(t *testing.T, withBus bool) *ar04Env {
@@ -119,9 +120,15 @@ func newAR04(t *testing.T, withBus bool) *ar04Env {
 	return e
 }
 
-// open starts (or restarts) the service on the same data directory.
+// open starts (or restarts) the service on the same data directory. A restart
+// stops the copy opened before it: one data directory has one live instance.
 func (e *ar04Env) open() *Service {
 	e.t.Helper()
+	if e.svc != nil {
+		if err := e.svc.Close(); err != nil {
+			e.t.Fatal(err)
+		}
+	}
 	cfg := Config{DataDir: e.dir, SpecPath: e.spec, Model: e.mdl, LeaseSeconds: 30, OrchestratorURL: e.orch}
 	if e.rdc != "" {
 		cfg.BusRegistryURL, cfg.BusRegistryToken, cfg.BusTenant = e.rdc, "fixture-registry", "fixture"
@@ -130,6 +137,10 @@ func (e *ar04Env) open() *Service {
 	if err != nil {
 		e.t.Fatal(err)
 	}
+	if e.svc == nil {
+		e.t.Cleanup(func() { _ = e.svc.Close() })
+	}
+	e.svc = s
 	return s
 }
 
