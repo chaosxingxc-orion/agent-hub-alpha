@@ -980,6 +980,18 @@ func sha(parts ...string) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
+// nodeExecutionID is the node execution instance o: the four components of
+// adjudication case A (2026-11-30) mapped to this host's fields. task_id is
+// the run, graph_version the plan key, node_path the step, iteration_path the
+// loop iteration. Every durable identity of a node execution is built here —
+// the adoption operation of a judge node, the remote call, the bound input —
+// so the component values are picked in one place. The graph_version value
+// (the plan revision key, not the plan hash) is the host's existing choice;
+// the platform-side ruling on the component values is still pending.
+func nodeExecutionID(taskID, graphVersion, nodePath, iterationPath string) string {
+	return sha(taskID, graphVersion, nodePath, iterationPath)
+}
+
 var effectGrants = []ledger.Grant{{Kind: "tool", Selector: "credit.apply", Actions: []string{"execute"}, Effect: "irreversible"}}
 
 // liveGrants are the approver's grants under the run's scenario package.
@@ -1046,7 +1058,8 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		grants = effectGrants
 	}
 	q, _ := bs.spec["question"].(map[string]any)
-	op := "op-" + r.ID
+	plan := s.st.Plans[r.PlanID][r.PlanVersion-1]
+	op := nodeExecutionID(r.ID, plan.Key(), step, "iteration:0")
 	req := &adopt.Request{
 		AdoptionVersion: adoptionVersion,
 		Identity:        ledger.Identity{BusinessRequestID: "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID), EvaluationRevision: "er-1", OperationID: op},
