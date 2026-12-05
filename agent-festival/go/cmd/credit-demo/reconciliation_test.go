@@ -193,9 +193,17 @@ func TestReconciliationStopsStartupIfEvidenceCannotBeSaved(t *testing.T) {
 	if err := os.Mkdir(backup, 0700); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := OpenService(s.cfg)
+	// A real restart: the copy still open holds the data directory's lock, and
+	// a restart refused by that lock would pass for the wrong reason.
+	opened, err := e.reopen()
+	if errors.Is(err, errInstanceHeld) {
+		t.Fatal("the restart was refused by the instance lock, not by the missing reconciliation evidence", err)
+	}
 	if err == nil || opened != nil {
 		t.Fatal("served without reconciliation evidence", err)
+	}
+	if !strings.Contains(err.Error(), "persist startup reconciliation") {
+		t.Fatalf("startup stopped for another reason than the reconciliation evidence: %v", err)
 	}
 	after, err := os.ReadFile(path)
 	if err != nil {

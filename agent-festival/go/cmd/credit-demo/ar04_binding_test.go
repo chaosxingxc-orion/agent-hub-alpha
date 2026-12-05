@@ -124,6 +124,19 @@ func newAR04(t *testing.T, withBus bool) *ar04Env {
 // stops the copy opened before it: one data directory has one live instance.
 func (e *ar04Env) open() *Service {
 	e.t.Helper()
+	s, err := e.reopen()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return s
+}
+
+// reopen does what open does and returns the error instead of failing, so a
+// test can observe a restart that the service refuses. A restart that calls
+// OpenService directly is refused by the instance lock, for another reason
+// than the one under test.
+func (e *ar04Env) reopen() (*Service, error) {
+	e.t.Helper()
 	if e.svc != nil {
 		if err := e.svc.Close(); err != nil {
 			e.t.Fatal(err)
@@ -135,13 +148,13 @@ func (e *ar04Env) open() *Service {
 	}
 	s, err := OpenService(cfg)
 	if err != nil {
-		e.t.Fatal(err)
+		return nil, err
 	}
 	if e.svc == nil {
 		e.t.Cleanup(func() { _ = e.svc.Close() })
 	}
 	e.svc = s
-	return s
+	return s, nil
 }
 
 func ar04Agents() []PlanAgent {
