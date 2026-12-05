@@ -141,8 +141,8 @@ type Service struct {
 }
 
 // OpenService opens cfg.DataDir for this process alone: the data directory's
-// instance lock is taken first and released again if opening fails, so a
-// second service on one data directory is refused.
+// instance lock is taken before any state is read, and it is released again
+// if opening fails, so a second service on one data directory is refused.
 func OpenService(cfg Config) (*Service, error) {
 	compose.RegisterGraph()
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "runs"), 0o755); err != nil {
