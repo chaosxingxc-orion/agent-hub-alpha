@@ -24,7 +24,8 @@ func TestInstanceLockBinaryRefusesASecondInstance(t *testing.T) {
 	}
 	bin := buildServiceBinary(t)
 	dir := t.TempDir()
-	spec, err := filepath.Abs(filepath.Join("..", "..", "..", "schema", "examples", "judgment", "valid", "judgment-spec-credit.json"))
+	rel := filepath.Join("..", "..", "..", "schema", "examples", "judgment", "valid", "judgment-spec-credit.json")
+	spec, err := filepath.Abs(rel)
 	if err != nil {
 		t.Fatal(err)
 	}

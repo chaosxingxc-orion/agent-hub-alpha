@@ -117,7 +117,8 @@ func TestOpenServiceRefusalPrecedesAnyWrite(t *testing.T) {
 	t.Cleanup(func() { _ = holder.Close() })
 	before := dataDirEntries(t, dir)
 	otherSpec := ar04Spec(t, t.TempDir(), "2.0.0", "RULE-V2")
-	if _, err := OpenService(Config{DataDir: dir, SpecPath: otherSpec, Model: "fixture-model"}); !errors.Is(err, errInstanceHeld) {
+	refused := Config{DataDir: dir, SpecPath: otherSpec, Model: "fixture-model"}
+	if _, err := OpenService(refused); !errors.Is(err, errInstanceHeld) {
 		t.Fatalf("the data directory was admitted while it is held: %v", err)
 	}
 	if after := dataDirEntries(t, dir); !reflect.DeepEqual(before, after) {

@@ -29,7 +29,11 @@ func TestRealModelRunUnderInstanceLock(t *testing.T) {
 	if os.Getenv("CREDIT_REAL_LLM") != "1" {
 		t.Skip("calls a real model; set CREDIT_REAL_LLM=1 to run")
 	}
-	ep := realModelEndpoint{base: os.Getenv("CREDIT_LLM_BASE_URL"), model: os.Getenv("CREDIT_LLM_MODEL"), key: os.Getenv("CREDIT_LLM_API_KEY")}
+	ep := realModelEndpoint{
+		base:  os.Getenv("CREDIT_LLM_BASE_URL"),
+		model: os.Getenv("CREDIT_LLM_MODEL"),
+		key:   os.Getenv("CREDIT_LLM_API_KEY"),
+	}
 	if ep.base == "" || ep.model == "" || ep.key == "" {
 		t.Fatal("CREDIT_REAL_LLM=1 needs CREDIT_LLM_BASE_URL, CREDIT_LLM_MODEL and CREDIT_LLM_API_KEY")
 	}
@@ -141,7 +145,9 @@ func assertRealModelRunSurvivesRestart(t *testing.T, run realModelRun) {
 func realModelConfig(t *testing.T, model string) Config {
 	t.Helper()
 	spec := filepath.Join("..", "..", "..", "schema", "examples", "judgment", "valid", "judgment-spec-credit.json")
-	return Config{DataDir: t.TempDir(), SpecPath: spec, Model: model, LeaseSeconds: 900, OrchestratorURL: ar04Orchestrator(t)}
+	return Config{
+		DataDir: t.TempDir(), SpecPath: spec, Model: model, LeaseSeconds: 900, OrchestratorURL: ar04Orchestrator(t),
+	}
 }
 
 // refuseSecondService says a second service on the run's data directory is
@@ -170,9 +176,11 @@ func realModelUpstream() []realModelStep {
 		parties = append(parties, fmt.Sprint(p.(map[string]any)["company_id"]))
 	}
 	return []realModelStep{
-		line("intake", "案件 %s：%s，%s，申请额度 %v 美元。", app["case_id"], app["applicant"], app["product"], app["requested_line_usd"]),
+		line("intake", "案件 %s：%s，%s，申请额度 %v 美元。",
+			app["case_id"], app["applicant"], app["product"], app["requested_line_usd"]),
 		line("financial", "资产评估 %v 百万美元（%v，%v）；负债率 %v；经营现金流 %v 百万美元；%v。",
-			valuation["assets_usd_millions"], valuation["appraiser"], valuation["valued_at"], fin["liability_ratio"], fin["operating_cashflow_usd_millions"], fin["revenue_trend"]),
+			valuation["assets_usd_millions"], valuation["appraiser"], valuation["valued_at"],
+			fin["liability_ratio"], fin["operating_cashflow_usd_millions"], fin["revenue_trend"]),
 		line("industry", "行业：%v；用途：%v。", app["industry"], app["purpose"]),
 		line("bureau", "近六个月逾期事件 %v 次；记录上最长逾期 %v 个月；历史逾期事件：%s。",
 			bur["overdue_events_last_6_months"], bur["longest_overdue_months_on_record"], overdueEvents(c["bureau_full"])),
@@ -211,7 +219,8 @@ func askRealModel(ep realModelEndpoint, prompt, input string) (answer string, us
 	if err != nil {
 		return "", usage, err
 	}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(ep.base, "/")+"/chat/completions", bytes.NewReader(body))
+	url := strings.TrimRight(ep.base, "/") + "/chat/completions"
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return "", usage, err
 	}
