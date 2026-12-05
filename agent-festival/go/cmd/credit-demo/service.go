@@ -980,16 +980,52 @@ func sha(parts ...string) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
-// nodeExecutionID is the node execution instance o: the four components of
-// adjudication case A (2026-11-30) mapped to this host's fields. task_id is
+// nodeExecution is the node execution instance o of one node in a run: the
+// four components of adjudication case A (2026-11-30) as this host maps them.
+type nodeExecution struct {
+	taskID        string
+	graphVersion  string
+	nodePath      string
+	iterationPath string
+}
+
+// nodeExecutionOf returns o for one node of the run's current plan. task_id is
 // the run, graph_version the plan key, node_path the step, iteration_path the
 // loop iteration. Every durable identity of a node execution is built here —
 // the adoption operation of a judge node, the remote call, the bound input —
-// so the component values are picked in one place. The graph_version value
-// (the plan revision key, not the plan hash) is the host's existing choice;
-// the platform-side ruling on the component values is still pending.
-func nodeExecutionID(taskID, graphVersion, nodePath, iterationPath string) string {
-	return sha(taskID, graphVersion, nodePath, iterationPath)
+// so the component values are picked in one place, and the operation id and
+// the ledger's structured form of o derive from the same four values. The
+// graph_version value (the plan revision key, not the plan hash) is the host's
+// existing choice; the platform-side ruling on the component values is still
+// pending.
+func nodeExecutionOf(r *Run, p *Plan, node string) nodeExecution {
+	return nodeExecution{taskID: r.ID, graphVersion: p.Key(), nodePath: node, iterationPath: "iteration:0"}
+}
+
+// operationID is o as the operation id: the digest of its four components.
+func (o nodeExecution) operationID() string {
+	return sha(o.taskID, o.graphVersion, o.nodePath, o.iterationPath)
+}
+
+// logicalExecution is o in the ledger's structured form, a new value per call.
+// The adoption machine keeps the identity it is given, so a value shared
+// between requests would let a later request rewrite an earlier event's o.
+func (o nodeExecution) logicalExecution() *ledger.LogicalExecution {
+	return &ledger.LogicalExecution{TaskID: o.taskID, GraphVersion: o.graphVersion,
+		NodePath: o.nodePath, IterationPath: o.iterationPath}
+}
+
+// adoptionIdentity is the ledger identity of a judgment adoption. The business
+// request id stays per run (the outer dedup); the operation id and the
+// structured o both come from o. The generation e is not set: its semantics
+// are still to be ruled on.
+func adoptionIdentity(r *Run, o nodeExecution) ledger.Identity {
+	return ledger.Identity{
+		BusinessRequestID:  "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID),
+		EvaluationRevision: "er-1",
+		OperationID:        o.operationID(),
+		LogicalExecution:   o.logicalExecution(),
+	}
 }
 
 var effectGrants = []ledger.Grant{{Kind: "tool", Selector: "credit.apply", Actions: []string{"execute"}, Effect: "irreversible"}}
@@ -1059,10 +1095,11 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 	}
 	q, _ := bs.spec["question"].(map[string]any)
 	plan := s.st.Plans[r.PlanID][r.PlanVersion-1]
-	op := nodeExecutionID(r.ID, plan.Key(), step, "iteration:0")
+	o := nodeExecutionOf(r, plan, step)
+	op := o.operationID()
 	req := &adopt.Request{
 		AdoptionVersion: adoptionVersion,
-		Identity:        ledger.Identity{BusinessRequestID: "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID), EvaluationRevision: "er-1", OperationID: op},
+		Identity:        adoptionIdentity(r, o),
 		Versions: ledger.Versions{Evidence: sha(evidence...), Rule: fmt.Sprintf("%v@%v", q["question_id"], q["spec_version"]),
 			Model: s.runModel(r), Readout: "risk-readout-1", Policy: r.PlanHash},
 		PayloadDigest:    digest,

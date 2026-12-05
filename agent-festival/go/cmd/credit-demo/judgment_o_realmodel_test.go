@@ -124,6 +124,7 @@ func assertTwoNodeLedger(t *testing.T, s *Service, runID string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertAdoptedCarryStructuredO(t, runID, events)
 	adopted, ops := 0, map[string]bool{}
 	for _, ev := range events {
 		if ev.EventType == "adoption" && ev.Outcome.Status == "adopted" {

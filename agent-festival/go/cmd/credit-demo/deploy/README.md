@@ -96,12 +96,13 @@ Go 服务启动时先对数据目录加锁：`/data/instance.lock`，操作系�
 
 ### 节点执行身份：按 `o` 认领
 
-节点的持久身份是执行实例 `o`，四个分量（2026-11-30 裁决案 A）：`task_id`、`graph_version`、`node_path`、`iteration_path`。本宿主的映射：`task_id`=运行 ID，`graph_version`=计划键（`<计划ID>-v<版本>`），`node_path`=步骤 ID，`iteration_path`=`iteration:0`。编码只在 `nodeExecutionID` 一处（`service.go`）。
+节点的持久身份是执行实例 `o`，四个分量（2026-11-30 裁决案 A）：`task_id`、`graph_version`、`node_path`、`iteration_path`。本宿主的映射：`task_id`=运行 ID，`graph_version`=计划键（`<计划ID>-v<版本>`），`node_path`=步骤 ID，`iteration_path`=`iteration:0`。四个分量的取值只在一处（`service.go` 的 `nodeExecutionOf`）：操作号是它们的摘要，账本身份的 `logical_execution` 是它们的结构化形式，两者同源。
 
 - 判断节点的采纳操作按 `o` 编码：同一节点同材料重提交返回同一事实（复用，不重复采纳）；同 `o` 异材料返回冲突；一条运行里两个判断节点各自独立采纳。
+- 采纳事件的账本身份带结构化的 `o`（`identity.logical_execution` 四栏）。采纳机把已采纳事件的身份盖到同一操作号的效果事件上，这些事件同带这一个 `o`。启动回放按身份全等把事件绑到快照请求，栏位被改即阻断。
 - 正式结果一个 `o` 一份：结果已提交后重放读取，不重复调用模型。
 - 启动对账按同一身份核对：运行记录的决策必须与它 `o` 下的采纳事件全等；其余节点的采纳事件由回放与快照约束。快照与账本不一致时阻断，需人工核对。
-- `graph_version` 取修订键还是计划摘要、`versions.policy` 的分槽，平台侧仍在裁决中；取值点已收在编码函数一处，裁决落地时一处改。
+- 还没有做的两件，都等平台裁决。一是尝试号 `a` 与 `o` 没有分开：`operation_id` 现在装的是 `o` 的摘要，不是尝试号。二是代次 `e`（`execution_generation`）没有写。`graph_version` 取修订键还是计划摘要、`versions.policy` 的分槽，同样在裁决中；裁决落地时只改 `nodeExecutionOf` 一处。
 
 ## Agent Bus 操作与验收
 

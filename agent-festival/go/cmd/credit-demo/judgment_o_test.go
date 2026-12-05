@@ -13,7 +13,7 @@ import (
 // not the run. One formal result per o; the same o with different command
 // material is a conflict. Two judge nodes in one run are two o values, so
 // neither borrows the other's result. The demo-field mapping lives on
-// nodeExecutionID; these probes pin the observable behaviors.
+// nodeExecutionOf; these probes pin the observable behaviors of its key.
 func twoJudgeAgents() []PlanAgent {
 	agents := ar04Agents()
 	for i := range agents {

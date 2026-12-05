@@ -50,7 +50,7 @@ func TestRestartReconcilesAdoptionBeforeExecution(t *testing.T) {
 				}
 			case "extra-dispatch":
 				p := s.st.Plans[r.PlanID][r.PlanVersion-1]
-				op := nodeExecutionID(r.ID, p.Key(), "judge", "iteration:0")
+				op := nodeExecutionOf(r, p, "judge").operationID()
 				if out := s.machines[r.ID].Dispatch(op, s.liveGrants(r)); out.Status != "dispatched" {
 					t.Fatal(out)
 				}
