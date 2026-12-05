@@ -364,7 +364,7 @@ func (s *Service) BeginCall(in CallCommand) (map[string]any, error) {
 	st := r.Steps[in.Step]
 	p := s.st.Plans[r.PlanID][r.PlanVersion-1]
 	binding, digest := snap.binding, snap.digest
-	node := sha(r.ID, p.Key(), in.Step, "iteration:0")
+	node := nodeExecutionID(r.ID, p.Key(), in.Step, "iteration:0")
 	c := &RemoteCall{NodeExecutionID: node, GraphRevision: p.Key(), NodePath: in.Step, LoopIteration: 0, Attempt: 1, Binding: binding,
 		InputDigest: digest, Input: snap.input, Goal: snap.goal, RequestID: newToken(), MessageID: newToken(), ContextID: "ctx-" + newToken(),
 		Status: "dispatching", CreatedAt: now(), UpdatedAt: now(), CapabilityToken: newToken() + newToken(), ModelEvents: map[string]string{}, Discovery: discovery}

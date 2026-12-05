@@ -94,6 +94,15 @@ Go 服务启动时先对数据目录加锁：`/data/instance.lock`，操作系�
 - 运维工具若直接改写数据卷，不受这把锁约束。不要在 Go 服务运行时这样做。
 - 这是按 `o` 认领上线之前的过渡措施。之后它保留为兜底。
 
+### 节点执行身份：按 `o` 认领
+
+节点的持久身份是执行实例 `o`，四个分量（2026-11-30 裁决案 A）：`task_id`、`graph_version`、`node_path`、`iteration_path`。本宿主的映射：`task_id`=运行 ID，`graph_version`=计划键（`<计划ID>-v<版本>`），`node_path`=步骤 ID，`iteration_path`=`iteration:0`。编码只在 `nodeExecutionID` 一处（`service.go`）。
+
+- 判断节点的采纳操作按 `o` 编码：同一节点同材料重提交返回同一事实（复用，不重复采纳）；同 `o` 异材料返回冲突；一条运行里两个判断节点各自独立采纳。
+- 正式结果一个 `o` 一份：结果已提交后重放读取，不重复调用模型。
+- 启动对账按同一身份核对：运行记录的决策必须与它 `o` 下的采纳事件全等；其余节点的采纳事件由回放与快照约束。快照与账本不一致时阻断，需人工核对。
+- `graph_version` 取修订键还是计划摘要、`versions.policy` 的分槽，平台侧仍在裁决中；取值点已收在编码函数一处，裁决落地时一处改。
+
 ## Agent Bus 操作与验收
 
 完整接入模式使用 `--bus`；省略时仍可复现原型。`--bus start core` 启动总线、数据库、Go、Java 和三个 Runtime，完整 `--bus start` 同时启动 WorkSwarm。脚本会等待三个角色完成 RDC 发现。RDC/Gateway/Runtime 均只在 Compose 网络内开放，浏览器入口继续使用 `5192`。

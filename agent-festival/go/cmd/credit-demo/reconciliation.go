@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/openjiuwen/agent-festival/go/internal/adopt"
+	"github.com/openjiuwen/agent-festival/go/internal/ledger"
 	"github.com/openjiuwen/agent-festival/go/internal/replay"
 )
 
@@ -243,13 +244,30 @@ func (s *Service) checkAdoptionSnapshot(r *Run) *reconcileIssue {
 	if err != nil || result.Fidelity != replay.Match || result.Conformance != replay.Pass {
 		return issue("LEDGER_SNAPSHOT_MISMATCH", "采纳账本与快照操作序列不一致")
 	}
+	return s.checkAdoptedEvents(r, events)
+}
+
+// checkAdoptedEvents binds the run's recorded decision to its adoption event.
+// Per case A every judge node adopts on its own node execution instance o, so
+// a run can carry one adopted event per judge node; the replay above already
+// binds each of them to the request recorded in the snapshot. The event under
+// the run's decision op must carry exactly the recorded decision, and the
+// winning node's published result must exist. The identity criterion had the
+// run as its key before per-node operations; a single-node ledger checks the
+// same way under both keys.
+func (s *Service) checkAdoptedEvents(r *Run, events []ledger.Event) *reconcileIssue {
+	adopted := 0
 	for _, event := range events {
 		if event.Outcome.Status != "adopted" {
 			continue
 		}
+		adopted++
+		if event.Identity.OperationID != r.DecisionOp {
+			continue
+		}
 		digest, err := adopt.Digest(r.Decision)
 		if err != nil || r.Decision == nil || event.Idempotency == nil || digest != event.Idempotency.PayloadDigest ||
-			r.DecisionOp != event.Identity.OperationID || r.BusinessReq != event.Identity.BusinessRequestID ||
+			r.BusinessReq != event.Identity.BusinessRequestID ||
 			event.Versions.Policy != r.PlanHash || event.Versions.Model != s.runModel(r) {
 			return issue("DECISION_MISMATCH", "决策内容、身份或绑定与采纳记录不一致")
 		}
@@ -263,7 +281,10 @@ func (s *Service) checkAdoptionSnapshot(r *Run) *reconcileIssue {
 		}
 		return issue("RESULT_MISSING", "已采纳决策缺少匹配的持久节点结果")
 	}
-	return issue("ADOPTION_MISSING", "快照缺少可核对的原始采纳事件")
+	if adopted == 0 {
+		return issue("ADOPTION_MISSING", "快照缺少可核对的原始采纳事件")
+	}
+	return issue("DECISION_MISMATCH", "快照缺少与决策身份一致的采纳事件")
 }
 
 func judgmentOutput(decision map[string]any) string {
