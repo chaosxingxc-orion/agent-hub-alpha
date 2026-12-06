@@ -1198,6 +1198,13 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		return "", err
 	}
 	op, br := r.DecisionOp, r.BusinessReq
+	// The digest is taken now, with the decision the effect is called under:
+	// another judge node may be adopted while the bank answers.
+	digest, err := adopt.Digest(r.Decision)
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
 	// A committed receipt is the effect's formal result. It is served again
 	// without the bank, whatever the process has forgotten since.
 	receipt, err := s.readFormal(runID, op, kindEffect)
@@ -1233,7 +1240,7 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	status := s.awaitBank(br)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.settleEffect(r, m, op, status, br, level); err != nil {
+	if err := s.settleEffect(r, m, op, digest, status, br, level); err != nil {
 		return "", err
 	}
 	return effectOutput(status, br, level), nil
@@ -1295,11 +1302,11 @@ func (s *Service) awaitBank(requestID string) string {
 // settleEffect records the bank's answer. A terminal answer is committed as
 // the effect's formal record first; the ledger event and the snapshot follow
 // it. It must be called with s.mu held.
-func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, status, br, level string) error {
+func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, digest, status, br, level string) error {
 	if st := m.State(op); st == adopt.StateDispatched || st == adopt.StateUnresolved {
 		switch status {
 		case "approved", "declined", "cancelled":
-			if err := s.commitEffect(r, op, status, br, level); err != nil {
+			if err := s.commitEffect(r, op, digest, status, br, level); err != nil {
 				return err
 			}
 			if err := s.finishEffect(r, m, op, status); err != nil {

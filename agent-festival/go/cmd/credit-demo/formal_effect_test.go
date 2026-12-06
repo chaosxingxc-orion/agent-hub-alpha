@@ -140,12 +140,12 @@ type effectReply struct {
 	err error
 }
 
-// callEffect calls Effect in its own goroutine. Its reply comes through the
-// returned channel.
-func callEffect(s *Service, runID, token string) <-chan effectReply {
+// callEffect calls the effect of one node in its own goroutine. Its reply
+// comes through the returned channel.
+func callEffect(s *Service, runID, token, node string) <-chan effectReply {
 	done := make(chan effectReply, 1)
 	go func() {
-		out, err := s.Effect(runID, token, "judge")
+		out, err := s.Effect(runID, token, node)
 		done <- effectReply{out, err}
 	}()
 	return done
@@ -156,7 +156,7 @@ func callEffect(s *Service, runID, token string) <-chan effectReply {
 func effectReturns(t *testing.T, s *Service, runID, token string) string {
 	t.Helper()
 	select {
-	case r := <-callEffect(s, runID, token):
+	case r := <-callEffect(s, runID, token, "judge"):
 		if r.err != nil {
 			t.Fatalf("the effect called again failed: %v", r.err)
 		}
@@ -262,7 +262,7 @@ func requireStoppedBeforeSnapshot(t *testing.T, s *Service, r *Run, op string, g
 func TestEffectLedgerFailureBehindTheRecordStopsBeforeTheSnapshot(t *testing.T) {
 	e, s, r, job, op := effectRun(t)
 	s.bank.TerminalDelay = 300 * time.Millisecond
-	replies := callEffect(s, r.ID, job.Token)
+	replies := callEffect(s, r.ID, job.Token, "judge")
 	ledger := breakLedgerDuringDispatch(t, e, s, r.ID)
 	var got effectReply
 	select {
@@ -322,13 +322,86 @@ func TestEffectStopsWhenTheRecordCannotBeWritten(t *testing.T) {
 	requireOpen(t, e.open(), r.ID)
 }
 
+// E10. A receipt record carries the digest of the decision the ledger adopted
+// under its own operation. A second judge node adopts another decision while
+// the effect of the first one waits for the bank. The run's decision is then
+// the second one. The record still carries the first one: the bank's answer
+// belongs to it, and the ledger's completion event carries it.
+func TestEffectRecordCarriesTheDigestOfItsOwnAdoption(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "first judge")); err != nil {
+		t.Fatal(err)
+	}
+	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
+	s.bank.TerminalDelay = 1500 * time.Millisecond
+	replies := callEffect(s, r.ID, job.Token, "submit")
+	awaitDispatchedLedger(t, e, r.ID)
+	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(r.Decision["level"]) != "deny" {
+		t.Fatalf("premise: the run's decision is the second judge's, got %v", r.Decision["level"])
+	}
+	var got effectReply
+	select {
+	case got = <-replies:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect did not return")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	rec, err := s.readFormal(r.ID, op, kindEffect)
+	if err != nil || rec == nil {
+		t.Fatalf("premise: the terminal answer commits a receipt record: %+v %v", rec, err)
+	}
+	wasAdopted, completed := adoptionDigests(t, s, r.ID, op)
+	if wasAdopted == "" || completed == "" {
+		t.Fatal("premise: the ledger holds the adoption and the completion of the operation")
+	}
+	if rec.Digest != wasAdopted || rec.Digest != completed {
+		t.Fatalf("the record must carry the digest of its own adoption.\nrecord:   %s\nadopted:  %s\ncompleted: %s",
+			rec.Digest, wasAdopted, completed)
+	}
+}
+
+// adoptionDigests is the payload digest of the ledger's adoption event and
+// of its completion event under op. Either is empty when the ledger has no
+// such event.
+func adoptionDigests(t *testing.T, s *Service, runID, op string) (adopted, completed string) {
+	t.Helper()
+	for _, ev := range ledgerEvents(t, s, runID) {
+		if ev.Idempotency == nil || ev.Idempotency.OperationID != op {
+			continue
+		}
+		switch ev.Outcome.Status {
+		case "adopted":
+			adopted = ev.Idempotency.PayloadDigest
+		case "completed":
+			completed = ev.Idempotency.PayloadDigest
+		}
+	}
+	return adopted, completed
+}
+
+// adopted is the payload digest of the ledger's adoption event under op.
+func adopted(t *testing.T, s *Service, runID, op string) string {
+	t.Helper()
+	digest, _ := adoptionDigests(t, s, runID, op)
+	return digest
+}
+
 // X3. A receipt record for an operation that was never dispatched contradicts
 // the ledger. A restart blocks the run and writes nothing into the ledger:
 // the completion never forces the machine past its own rules.
 func TestEffectRecordOnAnUndispatchedOperationBlocks(t *testing.T) {
 	e, s, r, _, op := effectRun(t)
 	s.mu.Lock()
-	err := s.commitEffect(r, op, "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+	err := s.commitEffect(r, op, adopted(t, s, r.ID, op), "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -359,7 +432,7 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 			s.mu.Unlock()
 			t.Fatalf("premise: the dispatch must be accepted, got %+v", out)
 		}
-		err = s.commitEffect(r, op, "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+		err = s.commitEffect(r, op, adopted(t, s, r.ID, op), "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
 		s.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)

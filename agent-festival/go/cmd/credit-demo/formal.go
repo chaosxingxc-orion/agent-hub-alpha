@@ -283,15 +283,14 @@ func (s *Service) operationNode(r *Run, op string) (nodeExecution, bool) {
 }
 
 // commitEffect writes the bank's terminal answer as the effect's formal
-// record, before the ledger event and the snapshot.
-func (s *Service) commitEffect(r *Run, op, status, br, level string) error {
+// record, before the ledger event and the snapshot. The record carries the
+// digest of the decision the effect was called under. The caller takes that
+// digest when the effect is called: another judge node may be adopted while
+// the bank answers, and the run's decision is then no longer this one's.
+func (s *Service) commitEffect(r *Run, op, digest, status, br, level string) error {
 	o, ok := s.operationNode(r, op)
 	if !ok {
 		return s.freeze("formal record", fmt.Errorf("%w: %s", errFormalUnknown, op))
-	}
-	digest, err := adopt.Digest(r.Decision)
-	if err != nil {
-		return s.freeze("formal record", err)
 	}
 	rec := &formalRecord{Kind: kindEffect, O: *o.logicalExecution(), Op: op, Digest: digest, Status: status,
 		Receipt: effectReceipt(status, br, level), At: now()}
