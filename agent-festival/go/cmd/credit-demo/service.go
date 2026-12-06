@@ -1128,7 +1128,7 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, decision map[string]any,
 	step, level string, fresh *formalRecord) (string, error) {
 	out := m.Adopt(req)
-	if out.Failure == adopt.FailureStorage {
+	if ledgerWriteFailed(out) {
 		// Do not publish a replay step or grant new writes after an uncertain
 		// ledger write. Repair/reopen is required, never another model answer.
 		s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
@@ -1302,17 +1302,33 @@ func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, status, br, level s
 			if err := s.commitEffect(r, op, status, br, level); err != nil {
 				return err
 			}
-			if status == "approved" {
-				m.MarkCompleted(op)
-				s.record(r, "mark_completed", nil)
-			} else {
-				m.MarkFailed(op)
-				s.record(r, "mark_failed", nil)
+			if err := s.finishEffect(r, m, op, status); err != nil {
+				return err
 			}
 		}
 	}
 	r.Receipt, r.ReceiptOf = effectReceipt(status, br, level), status
 	return s.save()
+}
+
+// finishEffect writes the bank's terminal answer into the adoption ledger
+// and records the replay step. The record is committed already. When the
+// ledger write fails, nothing follows it: no replay step, no receipt, no
+// snapshot. The service is frozen, and the next startup completes the ledger
+// and the snapshot from the record. It must be called with s.mu held.
+func (s *Service) finishEffect(r *Run, m *adopt.Machine, op, status string) error {
+	var out adopt.Outcome
+	step := "mark_failed"
+	if status == "approved" {
+		out, step = m.MarkCompleted(op), "mark_completed"
+	} else {
+		out = m.MarkFailed(op)
+	}
+	if ledgerWriteFailed(out) {
+		return s.freeze("adoption ledger", errors.New(out.Detail))
+	}
+	s.record(r, step, nil)
+	return nil
 }
 
 // ToolCall serves a member's read-only data tool: the step's contract must

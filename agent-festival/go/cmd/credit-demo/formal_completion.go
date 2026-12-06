@@ -228,7 +228,7 @@ func (s *Service) reissueFormal(m *adopt.Machine, rec *formalRecord) (bool, erro
 			out = m.MarkFailed(rec.Op)
 		}
 	}
-	if out.Failure == adopt.FailureStorage || strings.Contains(out.Detail, "ledger append failed") {
+	if ledgerWriteFailed(out) {
 		return false, fmt.Errorf("adoption ledger: %s", out.Detail)
 	}
 	want := string(adopt.StateAdopted)

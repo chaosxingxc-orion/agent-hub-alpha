@@ -135,21 +135,28 @@ func TestEffectRedeliveryServesTheRecord(t *testing.T) {
 	}
 }
 
-// effectReturns calls Effect in its own goroutine and fails when it does not
-// return in time: a call that hangs must fail the probe, not the suite.
-func effectReturns(t *testing.T, s *Service, runID, token string) string {
-	t.Helper()
-	type reply struct {
-		out string
-		err error
-	}
-	done := make(chan reply, 1)
+type effectReply struct {
+	out string
+	err error
+}
+
+// callEffect calls Effect in its own goroutine. Its reply comes through the
+// returned channel.
+func callEffect(s *Service, runID, token string) <-chan effectReply {
+	done := make(chan effectReply, 1)
 	go func() {
 		out, err := s.Effect(runID, token, "judge")
-		done <- reply{out, err}
+		done <- effectReply{out, err}
 	}()
+	return done
+}
+
+// effectReturns waits for an effect call and fails when it does not return in
+// time: a call that hangs must fail the probe, not the suite.
+func effectReturns(t *testing.T, s *Service, runID, token string) string {
+	t.Helper()
 	select {
-	case r := <-done:
+	case r := <-callEffect(s, runID, token):
 		if r.err != nil {
 			t.Fatalf("the effect called again failed: %v", r.err)
 		}
@@ -158,6 +165,23 @@ func effectReturns(t *testing.T, s *Service, runID, token string) string {
 		t.Fatal("the effect called again did not return: it is blocked on the service's mutex")
 	}
 	return ""
+}
+
+// awaitDispatchedLedger waits until the run's ledger on disk holds the
+// operation's dispatch, and returns the ledger as it is then. The effect that
+// is dispatching holds the service's lock until then, and lets go of it while
+// it waits for the bank.
+func awaitDispatchedLedger(t *testing.T, e *ar04Env, runID string) []byte {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, ok := readDiskMaybe(e.ledgerPath(runID)); ok && bytes.Contains(raw, []byte(`"status":"dispatched"`)) {
+			return raw
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the dispatch did not reach the ledger in time")
+	return nil
 }
 
 // E6. An effect called again while its operation is still in flight, with no
@@ -190,6 +214,78 @@ func TestEffectReentryWithoutARecordReturns(t *testing.T) {
 	}
 	restarted := e.open()
 	restarted.effectWait = 20 * time.Millisecond
+	effectReturns(t, restarted, r.ID, job.Token)
+}
+
+// breakLedgerDuringDispatch waits until the operation's dispatch is in the
+// ledger and the service's lock is free. The ledger is then replaced by a
+// directory: the machine can neither read it nor write to it. The ledger as
+// it was is returned.
+func breakLedgerDuringDispatch(t *testing.T, e *ar04Env, s *Service, runID string) []byte {
+	t.Helper()
+	ledger := awaitDispatchedLedger(t, e, runID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.Remove(e.ledgerPath(runID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(e.ledgerPath(runID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return ledger
+}
+
+// requireStoppedBeforeSnapshot checks that an effect call stopped with a
+// storage error, and that the snapshot holds nothing of its completion.
+func requireStoppedBeforeSnapshot(t *testing.T, s *Service, r *Run, op string, got effectReply) {
+	t.Helper()
+	if !errors.Is(got.err, errStorage) {
+		t.Fatalf("a ledger that cannot be written must stop the effect, got: %q %v", got.out, got.err)
+	}
+	if rec, err := s.readFormal(r.ID, op, kindEffect); err != nil || rec == nil || rec.Status != "approved" {
+		t.Fatalf("premise: the record is committed before the ledger: %+v %v", rec, err)
+	}
+	if r.Receipt != "" || r.ReceiptOf != "" {
+		t.Fatalf("no receipt is published over a ledger that does not hold it: %q", r.Receipt)
+	}
+	for _, step := range r.ReplaySteps {
+		if op := stepString(step, "op"); strings.HasPrefix(op, "mark_") {
+			t.Fatalf("no replay step is published over a ledger that does not hold it: %s", op)
+		}
+	}
+}
+
+// E8. The ledger write behind a receipt record fails. The call stops with a
+// storage error. The snapshot then holds neither the replay step nor the
+// receipt. After a restart the ledger and the snapshot are completed from the
+// record, and the effect is served again.
+func TestEffectLedgerFailureBehindTheRecordStopsBeforeTheSnapshot(t *testing.T) {
+	e, s, r, job, op := effectRun(t)
+	s.bank.TerminalDelay = 300 * time.Millisecond
+	replies := callEffect(s, r.ID, job.Token)
+	ledger := breakLedgerDuringDispatch(t, e, s, r.ID)
+	var got effectReply
+	select {
+	case got = <-replies:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect did not return")
+	}
+	requireStoppedBeforeSnapshot(t, s, r, op, got)
+	// The ledger is repaired as it was. The restart completes it from the record.
+	if err := os.Remove(e.ledgerPath(r.ID)); err != nil {
+		t.Fatal(err)
+	}
+	writeDisk(t, e.ledgerPath(r.ID), ledger)
+	restarted := e.open()
+	if open := requireOpen(t, restarted, r.ID); !strings.Contains(open.Receipt, "银行回执：approved") {
+		t.Fatalf("the receipt was not completed from the record: %q", open.Receipt)
+	}
+	if events := ledgerEvents(t, restarted, r.ID); len(events) != 3 || countEvents(events, "completed") != 1 {
+		t.Fatalf("the ledger must hold exactly one re-issued completion, got %+v", events)
+	}
+	if !completedFromRecord(t, e) {
+		t.Fatal("the completion left no disposition")
+	}
 	effectReturns(t, restarted, r.ID, job.Token)
 }
 

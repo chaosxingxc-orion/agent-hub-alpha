@@ -229,6 +229,14 @@ func writeTemporary(dir string, content []byte) (string, error) {
 	return name, nil
 }
 
+// ledgerWriteFailed reports whether a machine call could not write its event.
+// The machine then holds nothing from the call, so nothing that depends on
+// the event may be written after it. The machine reports a failed append by
+// the storage kind, and a failed completion by the detail text only.
+func ledgerWriteFailed(out adopt.Outcome) bool {
+	return out.Failure == adopt.FailureStorage || strings.Contains(out.Detail, "ledger append failed")
+}
+
 // freeze records a failed durable write as the service's storage failure and
 // returns it: mutations stay refused until a restart has reconciled the disk.
 // It must be called with s.mu held.
