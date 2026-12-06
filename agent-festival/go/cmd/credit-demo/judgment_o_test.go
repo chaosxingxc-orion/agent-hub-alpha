@@ -167,10 +167,12 @@ func TestReconciliationWithPerNodeOps(t *testing.T) {
 	}
 }
 
-// FAIL-CLOSED boundary: a storage failure while the second node's judgment is
-// in flight leaves the ledger and the snapshot divergent; the run must block
-// at startup even though the first node's decision is intact.
-func TestStorageFailureDuringSecondNodeJudgmentStaysFailClosed(t *testing.T) {
+// The second node's judgment is committed as a formal record before the
+// ledger and the snapshot. When the snapshot write then fails, the call
+// surfaces a storage error, and a restart completes the snapshot from the
+// record: the run goes on and both nodes' results are there. The record
+// replaces the older rule that a failed snapshot write blocks the run.
+func TestSnapshotFailureAfterJudgmentIsCompletedFromRecord(t *testing.T) {
 	e := newAR04(t, false)
 	s := e.open()
 	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
@@ -189,11 +191,15 @@ func TestStorageFailureDuringSecondNodeJudgmentStaysFailClosed(t *testing.T) {
 	if !ok {
 		t.Fatal("run lost after restart")
 	}
-	if got.Status != "blocked" || got.Blocked == nil || got.Blocked.Code != "RECONCILIATION_REQUIRED" {
-		t.Fatalf("a divergent two-node record must block the run, got: %s %+v", got.Status, got.Blocked)
+	if got.Status == "blocked" || got.Blocked != nil {
+		t.Fatalf("a snapshot behind a committed record must be completed, not blocked: %s %+v",
+			got.Status, got.Blocked)
 	}
-	if got.Decision == nil {
-		t.Fatal("the published node's decision must survive")
+	for _, node := range []string{"judge", "judge2"} {
+		st, want := got.Steps[node], "[step:"+node+"]\nDECISION=GRANT-50000"
+		if st.Status != "done" || !strings.HasPrefix(st.Output, want) {
+			t.Fatalf("node %s lost its result: %+v", node, st)
+		}
 	}
 }
 

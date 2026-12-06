@@ -1,0 +1,192 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// effectRun is readyRun with a bank that answers at once and an adopted
+// judgment that allows the credit application.
+func effectRun(t *testing.T) (*ar04Env, *Service, *Run, *Job, string) {
+	t.Helper()
+	e, s, r, job, op := readyRun(t, ar04Agents())
+	fastBank(s)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
+		t.Fatal(err)
+	}
+	return e, s, r, job, op
+}
+
+// E1. The receipt record is the effect's one commit. With the record on disk,
+// the ledger still at dispatched and the snapshot still at the dispatch step,
+// a restart writes the completion to both from the record. The effect is
+// then served again from the record although the restarted process has no
+// record of the application at the bank.
+func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
+	e, s, r, job, op := effectRun(t)
+	out, err := s.Effect(r.ID, job.Token, "judge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := readDisk(t, s.formalPath(r.ID, op, kindEffect))
+	trimLedger(t, e, r.ID, 1)
+	trimSnapshot(t, e, r.ID, 1)
+	restarted := e.open()
+	got := requireOpen(t, restarted, r.ID)
+	if !strings.Contains(got.Receipt, "银行回执：approved") || got.ReceiptOf != "approved" {
+		t.Fatalf("the receipt was not completed from the record: %q", got.Receipt)
+	}
+	events := ledgerEvents(t, restarted, r.ID)
+	if len(events) != 3 || countEvents(events, "completed") != 1 {
+		t.Fatalf("the ledger must hold exactly one re-issued completion, got %+v", events)
+	}
+	if !bytes.Equal(record, readDisk(t, restarted.formalPath(r.ID, op, kindEffect))) {
+		t.Fatal("the restart changed the record")
+	}
+	if !completedFromRecord(t, e) {
+		t.Fatal("the completion left no disposition")
+	}
+	start := time.Now()
+	again, err := restarted.Effect(r.ID, job.Token, "judge")
+	if err != nil || again != out || time.Since(start) > 2*time.Second {
+		t.Fatalf("the effect must be served again from the record: %q %v, in %s", again, err, time.Since(start))
+	}
+}
+
+// E2. With the record and the ledger's completion on disk and the snapshot
+// still at the dispatch step, a restart restores the receipt from the record.
+// The ledger is not written.
+func TestEffectRecordAndLedgerCompleteOnRestart(t *testing.T) {
+	e, s, r, job, op := effectRun(t)
+	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.readFormal(r.ID, op, kindEffect); err != nil || got == nil || got.Status != "approved" {
+		t.Fatalf("premise: a terminal answer commits a receipt record: %+v %v", got, err)
+	}
+	ledger := readDisk(t, e.ledgerPath(r.ID))
+	trimSnapshot(t, e, r.ID, 1)
+	got := requireOpen(t, e.open(), r.ID)
+	if !strings.Contains(got.Receipt, "银行回执：approved") || got.ReceiptOf != "approved" {
+		t.Fatalf("the receipt was not restored from the record: %q", got.Receipt)
+	}
+	if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
+		t.Fatal("the restart wrote the ledger although it held the completion")
+	}
+}
+
+// E3. Only the bank's terminal answers are committed: an approval and a
+// refusal both are. An answer that has not come is not.
+func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
+	t.Run("declined", func(t *testing.T) {
+		_, s, r, job, op := effectRun(t)
+		s.mu.Lock()
+		s.st.Runs[r.ID].Scenario = "decline"
+		s.mu.Unlock()
+		out, err := s.Effect(r.ID, job.Token, "judge")
+		if err != nil || !strings.HasPrefix(out, "RECEIPT=DECLINED") {
+			t.Fatalf("the bank's refusal must be the receipt: %q %v", out, err)
+		}
+		got, err := s.readFormal(r.ID, op, kindEffect)
+		if err != nil || got == nil || got.Status != "declined" || got.Receipt != r.Receipt {
+			t.Fatalf("a refusal must be committed as the receipt record: %+v %v", got, err)
+		}
+		if events := ledgerEvents(t, s, r.ID); countEvents(events, "failed") != 1 {
+			t.Fatalf("the refusal must fail the operation once, got %+v", events)
+		}
+	})
+	t.Run("no answer yet", func(t *testing.T) {
+		_, s, r, job, op := effectRun(t)
+		s.bank.TerminalDelay = time.Hour
+		s.effectWait = 20 * time.Millisecond
+		out, err := s.Effect(r.ID, job.Token, "judge")
+		if err != nil || strings.HasPrefix(out, "RECEIPT=APPROVED") || strings.HasPrefix(out, "RECEIPT=DECLINED") {
+			t.Fatalf("without a terminal answer the receipt must say so: %q %v", out, err)
+		}
+		if got, err := s.readFormal(r.ID, op, kindEffect); err != nil || got != nil {
+			t.Fatalf("an answer that has not come must not be committed: %+v %v", got, err)
+		}
+		if events := ledgerEvents(t, s, r.ID); countEvents(events, "completed")+countEvents(events, "failed") != 0 {
+			t.Fatalf("the operation must stay in flight, got %+v", events)
+		}
+	})
+}
+
+// E4. After a restart the bank is empty. The effect is still served again
+// from the record, at once and unchanged.
+func TestEffectRedeliveryServesTheRecord(t *testing.T) {
+	e, s, r, job, _ := effectRun(t)
+	out, err := s.Effect(r.ID, job.Token, "judge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted := e.open()
+	start := time.Now()
+	again, err := restarted.Effect(r.ID, job.Token, "judge")
+	if err != nil || again != out || time.Since(start) > 2*time.Second {
+		t.Fatalf("the effect must be served from the record after a restart: %q %v, in %s", again, err, time.Since(start))
+	}
+}
+
+// X3. A receipt record for an operation that was never dispatched contradicts
+// the ledger. A restart blocks the run and writes nothing into the ledger:
+// the completion never forces the machine past its own rules.
+func TestEffectRecordOnAnUndispatchedOperationBlocks(t *testing.T) {
+	e, s, r, _, op := effectRun(t)
+	s.mu.Lock()
+	err := s.commitEffect(r, op, "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger := readDisk(t, e.ledgerPath(r.ID))
+	requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+	if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
+		t.Fatal("startup wrote into the ledger of a run it blocked")
+	}
+}
+
+// X4. A pending record is completed only in the two shapes a crash leaves.
+// With a dispatch in the ledger that no snapshot step explains and a receipt
+// record on disk, or with the snapshot missing a step in the middle, a
+// restart blocks the run and writes nothing into the ledger.
+func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
+	t.Run("unexplained dispatch", func(t *testing.T) {
+		e, s, r, _, op := effectRun(t)
+		s.mu.Lock()
+		m, err := s.machine(r.ID)
+		if err != nil {
+			s.mu.Unlock()
+			t.Fatal(err)
+		}
+		if out := m.Dispatch(op, s.liveGrants(r)); out.Status != "dispatched" {
+			s.mu.Unlock()
+			t.Fatalf("premise: the dispatch must be accepted, got %+v", out)
+		}
+		err = s.commitEffect(r, op, "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger := readDisk(t, e.ledgerPath(r.ID))
+		requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+		if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
+			t.Fatal("startup wrote into the ledger of a run it blocked")
+		}
+	})
+	t.Run("snapshot missing a step in the middle", func(t *testing.T) {
+		e, s, r, job, _ := effectRun(t)
+		if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
+			t.Fatal(err)
+		}
+		ledger := readDisk(t, e.ledgerPath(r.ID))
+		trimSnapshot(t, e, r.ID, 2)
+		requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+		if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
+			t.Fatal("startup wrote into the ledger of a run it blocked")
+		}
+	})
+}
