@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -252,5 +253,34 @@ func TestPendingCreditResumesByQueryAfterRestart(t *testing.T) {
 				t.Fatalf("events: %+v %v", events, err)
 			}
 		})
+	}
+}
+
+func TestCreditBankTraceCountsDuplicateSubmitsBeforeDedup(t *testing.T) {
+	var trace bytes.Buffer
+	bank := NewProvider(func(string, string, string) {})
+	bank.trace = log.New(&trace, "", 0)
+	bank.TerminalDelay = time.Hour
+	bank.AcceptDelay = 0
+	if _, err := bank.Submit("br-demo", "lost_receipt"); err == nil {
+		t.Fatal("expected lost reply")
+	}
+	if _, err := bank.Submit("br-demo", "lost_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	if got := bank.Query("br-demo"); got != "pending" {
+		t.Fatalf("query = %q", got)
+	}
+	if got := bank.Query("br-absent"); got != "" {
+		t.Fatalf("missing query = %q", got)
+	}
+	want := []string{
+		`credit_bank method=Submit request_id="br-demo" existing=false`,
+		`credit_bank method=Submit request_id="br-demo" existing=true`,
+		`credit_bank method=Query request_id="br-demo" status="pending"`,
+		`credit_bank method=Query request_id="br-absent" status=""`,
+	}
+	if got := strings.TrimSpace(trace.String()); got != strings.Join(want, "\n") {
+		t.Fatalf("unexpected bank trace: %s", got)
 	}
 }
