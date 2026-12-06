@@ -78,13 +78,10 @@ func TestJudgmentRecordAndLedgerCompleteOnRestart(t *testing.T) {
 // restart completes the judgment from it.
 func TestJudgmentRecordPrecedesTheLedgerWrite(t *testing.T) {
 	e, s, r, job, op := readyRun(t, ar04Agents())
-	// A ledger the machine cannot write to: its directory is read-only.
-	locked := t.TempDir()
-	if err := os.Chmod(locked, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	m, err := adopt.Open(filepath.Join(locked, "adopt.jsonl"))
+	// A ledger the machine cannot write: its directory does not exist. This
+	// stops root too, so the probe also holds where tests run as root, as in
+	// the image build.
+	m, err := adopt.Open(filepath.Join(t.TempDir(), "no-such-directory", "adopt.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
