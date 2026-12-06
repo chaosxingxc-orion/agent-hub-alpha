@@ -247,9 +247,18 @@ func (s *Service) freeze(where string, err error) error {
 
 // commitJudgment writes the judgment's formal record before the adoption
 // ledger and the snapshot. It returns the record when this call wrote it, and
-// nil when the operation already has one.
+// nil when the operation already has one or the request is filed under
+// another key.
 func (s *Service) commitJudgment(r *Run, o nodeExecution, req *adopt.Request,
 	decision map[string]any, node string) (*formalRecord, error) {
+	// A request filed under another key than its execution gets no record. It
+	// is the retry of a judgment published before the structured identity: its
+	// adoption is filed under that other key, and a record must carry the key
+	// of its request. That key is not the key of an execution, so no record
+	// can stand for this adoption.
+	if req.Identity.OperationID != o.operationID() {
+		return nil, nil
+	}
 	existing, err := s.readFormal(r.ID, o.operationID(), kindJudgment)
 	if err != nil {
 		return nil, s.freeze("formal record", err)
@@ -287,7 +296,13 @@ func (s *Service) operationNode(r *Run, op string) (nodeExecution, bool) {
 // digest of the decision the effect was called under. The caller takes that
 // digest when the effect is called: another judge node may be adopted while
 // the bank answers, and the run's decision is then no longer this one's.
+// An effect under the legacy key, op-<run>, writes no record: that key is not
+// the digest of an execution, so no record could describe itself. The ledger
+// event and the snapshot then stand alone, as they did before records.
 func (s *Service) commitEffect(r *Run, op, digest, status, br, level string) error {
+	if op == "op-"+r.ID {
+		return nil
+	}
 	o, ok := s.operationNode(r, op)
 	if !ok {
 		return s.freeze("formal record", fmt.Errorf("%w: %s", errFormalUnknown, op))

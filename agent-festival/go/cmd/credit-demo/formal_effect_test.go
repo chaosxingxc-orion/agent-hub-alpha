@@ -456,3 +456,29 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 		}
 	})
 }
+
+// E11. An effect called under the legacy key, op-<run>, the key of a run from
+// before the structured identity, goes through as before records existed:
+// the ledger holds the dispatch and the completion under that key, no record
+// is written, and a restart is clean. No record can describe itself under
+// that key: the key is not the digest of an execution.
+func TestEffectUnderTheLegacyKeyNeedsNoRecord(t *testing.T) {
+	e, s, r, job, op := readyRun(t, ar04Agents())
+	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
+		t.Fatal(err)
+	}
+	s = fileUnderLegacyKey(t, e, s, r, op)
+	fastBank(s)
+	out, err := s.Effect(r.ID, job.Token, "judge")
+	t.Logf("E11 effect under the legacy key: out=%q err=%v", strings.SplitN(out, "\n", 2)[0], err)
+	if err != nil || !strings.HasPrefix(out, "RECEIPT=APPROVED") {
+		t.Fatalf("the effect must go through under the legacy key: %q, %v", out, err)
+	}
+	if last := lastEvent(t, s, r.ID); last.Outcome.Status != "completed" || last.Identity.OperationID != "op-"+r.ID {
+		t.Fatalf("premise: the completion is filed under the legacy key, got %+v", last)
+	}
+	if got, err := s.readFormal(r.ID, "op-"+r.ID, kindEffect); err != nil || got != nil {
+		t.Fatalf("an effect under the legacy key must write no record: %+v %v", got, err)
+	}
+	requireOpen(t, e.open(), r.ID)
+}

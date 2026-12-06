@@ -279,6 +279,9 @@ func (s *Service) checkAdoptedEvents(r *Run, events []ledger.Event) *reconcileIs
 		// A pre-fix snapshot can contain a decision without its node result.
 		// Do not ask a model to reproduce it or silently manufacture a result.
 		for id, st := range r.Steps {
+			if o := event.Identity.LogicalExecution; o != nil && o.NodePath != id {
+				continue
+			}
 			if e := expertByID(st.Expert); e != nil && e.Kind == "judge" && st.Status == "done" &&
 				st.Output == "[step:"+id+"]\n"+judgmentOutput(r.Decision) {
 				return nil

@@ -123,10 +123,9 @@ func TestT2Store_ConflictLeavesNothing(t *testing.T) {
 	if err == nil {
 		t.Fatal("a different receipt must be rejected")
 	}
-	// Diagnostic wording: the guard keys on the receipt, so the message must
-	// name the receipt (not "digest" — that sends readers to CmdDigest).
-	if !strings.Contains(err.Error(), "receipt") || strings.Contains(err.Error(), "digest") {
-		t.Errorf("conflict message must name the receipt, got %q", err.Error())
+	// The formal key binds command material; the receipt is an output.
+	if !strings.Contains(err.Error(), "kappa") {
+		t.Errorf("conflict must identify the material binding, got %q", err)
 	}
 	if after := storeFileSum(t, rs.path); after != before {
 		t.Error("a rejected put changed the durable file")

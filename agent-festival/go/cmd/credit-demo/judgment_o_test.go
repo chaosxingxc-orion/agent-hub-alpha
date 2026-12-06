@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -243,5 +245,90 @@ func TestAdoptedEventCriterionShapes(t *testing.T) {
 		Outcome:     ledger.Outcome{Status: "adopted"}}
 	if issue := s.checkAdoptedEvents(r, []ledger.Event{adopted}); issue == nil || issue.cause != "DECISION_MISMATCH" {
 		t.Fatalf("an adopted event away from the decision op must be DECISION_MISMATCH, got %+v", issue)
+	}
+}
+
+func TestRetryEarlierJudgmentKeepsLatestDecisionAcrossRestart(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	a := judgeRaw("deny", "first node")
+	first, err := s.Judgment(r.ID, job.Token, "judge", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := r.Steps["judge"].FinishedAt
+	second, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("grant-50000", "second node"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, business, hash := r.DecisionOp, r.BusinessReq, r.PlanHash
+	again, err := s.Judgment(r.ID, job.Token, "judge", a)
+	if err != nil || first != again {
+		t.Fatalf("retry A = %q, %v; want %q", again, err, first)
+	}
+	check := func(s *Service) {
+		t.Helper()
+		got, _, ok := s.RunByID(r.ID)
+		if !ok || got.Blocked != nil || got.DecisionOp != op || got.Decision["level"] != "grant-50000" ||
+			got.PlanHash != hash || got.BusinessReq != business || got.Receipt != "" ||
+			got.Steps["judge"].FinishedAt != stamp || got.Steps["judge"].Output != "[step:judge]\n"+first ||
+			got.Steps["judge2"].Output != "[step:judge2]\n"+second {
+			t.Fatalf("unexpected run or receipts: %+v", got)
+		}
+		m, err := s.machine(r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := m.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 3 || events[0].Outcome.Status != "adopted" || events[1].Outcome.Status != "adopted" ||
+			events[2].Outcome.Status != "reused" || events[2].Identity.OperationID != events[0].Identity.OperationID ||
+			events[1].Identity.OperationID != op {
+			t.Fatalf("unexpected ledger: %+v", events)
+		}
+	}
+	check(s)
+	check(e.open())
+	if err := e.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestJudgmentReceiptFreshProcess$")
+	cmd.Env = append(os.Environ(), "JUDGMENT_TEST_DIR="+e.dir, "JUDGMENT_TEST_SPEC="+e.spec,
+		"JUDGMENT_TEST_ORCH="+e.orch, "JUDGMENT_TEST_RUN="+r.ID, "JUDGMENT_TEST_OP="+op,
+		"JUDGMENT_TEST_A="+first, "JUDGMENT_TEST_B="+second)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fresh process: %v: %s", err, data)
+	}
+}
+
+func TestJudgmentReceiptFreshProcess(t *testing.T) {
+	dir := os.Getenv("JUDGMENT_TEST_DIR")
+	if dir == "" {
+		t.Skip("invoked by the retry and restart test")
+	}
+	s, err := OpenService(Config{DataDir: dir, SpecPath: os.Getenv("JUDGMENT_TEST_SPEC"),
+		Model: "model-a", LeaseSeconds: 30, OrchestratorURL: os.Getenv("JUDGMENT_TEST_ORCH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r, _, ok := s.RunByID(os.Getenv("JUDGMENT_TEST_RUN"))
+	if !ok || r.Blocked != nil || r.DecisionOp != os.Getenv("JUDGMENT_TEST_OP") ||
+		r.Decision["level"] != "grant-50000" || r.Steps["judge"].Output != "[step:judge]\n"+os.Getenv("JUDGMENT_TEST_A") ||
+		r.Steps["judge2"].Output != "[step:judge2]\n"+os.Getenv("JUDGMENT_TEST_B") {
+		t.Fatalf("fresh process: %+v", r)
+	}
+	m, err := s.machine(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := m.Events()
+	if err != nil || len(events) != 3 || events[2].Outcome.Status != "reused" {
+		t.Fatalf("fresh ledger: %+v, %v", events, err)
 	}
 }

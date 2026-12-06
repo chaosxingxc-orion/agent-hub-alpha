@@ -1103,9 +1103,15 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 	q, _ := bs.spec["question"].(map[string]any)
 	plan := s.st.Plans[r.PlanID][r.PlanVersion-1]
 	o := nodeExecutionOf(r, plan, step)
+	identity := adoptionIdentity(r, o)
+	// A published legacy judgment keeps its original ledger key on retry.
+	// A newly executed node still gets its own structured identity.
+	if legacy := "op-" + r.ID; st.Status == "done" && m.State(o.operationID()) == "" && m.State(legacy) != "" {
+		identity.OperationID, identity.LogicalExecution = legacy, nil
+	}
 	req := &adopt.Request{
 		AdoptionVersion: adoptionVersion,
-		Identity:        adoptionIdentity(r, o),
+		Identity:        identity,
 		Versions: ledger.Versions{Evidence: sha(evidence...), Rule: fmt.Sprintf("%v@%v", q["question_id"], q["spec_version"]),
 			Model: s.runModel(r), Readout: "risk-readout-1", Policy: r.PlanHash},
 		PayloadDigest:    digest,
@@ -1122,9 +1128,10 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 }
 
 // adoptJudgment is the ledger half of a judgment: the adoption machine's
-// decision, its replay step and, when the machine adopts or reuses, the run's
-// published decision and node result. A record this call has just written is
-// discarded when the machine refuses: a refused request is no formal result.
+// decision, its replay step and, when the machine adopts, the run's published
+// decision and node result. A retry the machine has already adopted is served
+// with the stored result. A record this call has just written is discarded
+// when the machine refuses: a refused request is no formal result.
 func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, decision map[string]any,
 	step, level string, fresh *formalRecord) (string, error) {
 	out := m.Adopt(req)
@@ -1149,19 +1156,37 @@ func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, de
 		}
 		return "", fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
 	}
-	op := req.Identity.OperationID
-	r.Decision, r.DecisionOp = decision, op
+	st := r.Steps[step]
+	if out.Status == "reused" {
+		return s.serveReusedJudgment(st, step, decision)
+	}
+	r.Decision, r.DecisionOp = decision, req.Identity.OperationID
 	r.BusinessReq = req.Identity.BusinessRequestID
 	output := judgmentOutput(decision)
 	// Publish the adopted value and the reusable node result in one snapshot.
 	// The executor's later StepPut is idempotent, including a lost HTTP reply.
-	st := r.Steps[step]
 	st.Activity = "判断已采纳：" + level
 	st.Status, st.Output, st.FinishedAt = "done", "[step:"+step+"]\n"+output, now()
 	if err := s.save(); err != nil {
 		return "", err
 	}
 	return output, nil
+}
+
+// serveReusedJudgment answers a retry of a judgment the machine has already
+// adopted, with the result the node stored. The stored result must be the one
+// this retry asks for. The task's decision is not touched: a retry of an
+// earlier node does not make that node the decision again.
+func (s *Service) serveReusedJudgment(st *StepRec, step string, decision map[string]any) (string, error) {
+	prefix := "[step:" + step + "]\n"
+	if st.Status != "done" || st.Output != prefix+judgmentOutput(decision) {
+		s.storageErr = fmt.Errorf("%w: missing or inconsistent stored judgment for %q", errStorage, step)
+		return "", s.storageErr
+	}
+	if err := s.save(); err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(st.Output, prefix), nil
 }
 
 func (s *Service) record(r *Run, op string, extra map[string]any) {
