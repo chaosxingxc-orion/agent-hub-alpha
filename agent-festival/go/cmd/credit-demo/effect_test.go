@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,5 +149,50 @@ func TestDispatchAppendFailureDoesNotPublishDispatch(t *testing.T) {
 	stored := reopened.st.Runs[r.ID]
 	if stored.Blocked != nil || stored.Reconciliation != nil || len(stored.ReplaySteps) != 1 || len(reopened.bank.apps) != 0 {
 		t.Fatalf("repair/reopen: %+v", stored)
+	}
+}
+
+type lostReceiptBank struct{ submits, queries []string }
+
+func (b *lostReceiptBank) Submit(id, scenario string) (string, error) {
+	b.submits = append(b.submits, id)
+	return "", errors.New("response lost")
+}
+func (b *lostReceiptBank) Query(id string) string {
+	b.queries = append(b.queries, id)
+	return "approved"
+}
+
+func TestUnknownCreditDispatchQueriesOriginalWithoutResending(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := e.proposeAndApprove(s)
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "ready")); err != nil {
+		t.Fatal(err)
+	}
+	bank := new(lostReceiptBank)
+	for i := 0; i < 2; i++ {
+		line, err := s.effectWithBank(r.ID, job.Token, "submit", bank)
+		if err != nil || !strings.Contains(line, "RECEIPT=APPROVED") {
+			t.Fatalf("receipt: %s %v", line, err)
+		}
+	}
+	if len(bank.submits) != 1 || bank.submits[0] != r.BusinessReq || len(bank.queries) < 1 {
+		t.Fatalf("bank calls: %+v", bank)
+	}
+	for _, id := range bank.queries {
+		if id != r.BusinessReq {
+			t.Fatalf("queried %s, want %s", id, r.BusinessReq)
+		}
+	}
+	m, err := s.machine(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := m.Events()
+	if err != nil || len(events) != 4 || events[2].Outcome.Status != "unresolved" || events[3].Outcome.Status != "completed" {
+		t.Fatalf("events: %+v %v", events, err)
 	}
 }

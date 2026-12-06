@@ -1170,6 +1170,15 @@ func (s *Service) record(r *Run, op string, extra map[string]any) {
 // request id as idempotency key, and an unknown outcome is queried, never
 // blindly resent.
 func (s *Service) Effect(runID, token, step string) (string, error) {
+	return s.effectWithBank(runID, token, step, s.bank)
+}
+
+type effectBank interface {
+	Submit(string, string) (string, error)
+	Query(string) string
+}
+
+func (s *Service) effectWithBank(runID, token, step string, bank effectBank) (string, error) {
 	s.mu.Lock()
 	r, err := s.fence(runID, token)
 	if err != nil {
@@ -1229,10 +1238,12 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		if saveErr != nil {
 			return "", saveErr
 		}
-		if _, err := s.bank.Submit(br, r.Scenario); err != nil {
+		if _, err := bank.Submit(br, r.Scenario); err != nil {
 			s.mu.Lock()
-			m.MarkUnresolved(op)
-			s.record(r, "mark_unresolved", nil)
+			if err := s.recordEffectTransition(r, "mark_unresolved", m.MarkUnresolved(op)); err != nil {
+				s.mu.Unlock()
+				return "", err
+			}
 			r.Receipt = "结果未知：" + err.Error() + "（不重发，改为查询）"
 			r.ReceiptOf = "unknown"
 			saveErr := s.save()
@@ -1248,7 +1259,7 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	deadline := time.Now().Add(40 * time.Second)
 	status := ""
 	for time.Now().Before(deadline) {
-		status = s.bank.Query(br)
+		status = bank.Query(br)
 		if status == "approved" || status == "declined" || status == "cancelled" {
 			break
 		}
@@ -1260,11 +1271,13 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	case adopt.StateDispatched, adopt.StateUnresolved:
 		switch status {
 		case "approved":
-			m.MarkCompleted(op)
-			s.record(r, "mark_completed", nil)
+			if err := s.recordEffectTransition(r, "mark_completed", m.MarkCompleted(op)); err != nil {
+				return "", err
+			}
 		case "declined", "cancelled":
-			m.MarkFailed(op)
-			s.record(r, "mark_failed", nil)
+			if err := s.recordEffectTransition(r, "mark_failed", m.MarkFailed(op)); err != nil {
+				return "", err
+			}
 		}
 	}
 	line := strings.TrimPrefix(level, "grant-")
@@ -1274,6 +1287,19 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, line), nil
+}
+
+// Called under the service lock. Only a committed transition can enter replay.
+func (s *Service) recordEffectTransition(r *Run, name string, out adopt.Outcome) error {
+	if out.Failure == adopt.FailureStorage {
+		s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
+		return s.storageErr
+	}
+	if out.Event == nil || out.Status == "rejected" {
+		return fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
+	}
+	s.record(r, name, nil)
+	return nil
 }
 
 // ToolCall serves a member's read-only data tool: the step's contract must
