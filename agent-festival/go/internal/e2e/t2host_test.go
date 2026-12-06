@@ -67,6 +67,15 @@ type storedResult struct {
 	// under — the retry-conflict face (MR !2 X3-13/RV-02): a retry carrying a
 	// different digest must Conflict, never silently serve this result.
 	CmdDigest string `json:"cmd_digest,omitempty"`
+	// W5 (G1) seal: the durable authority key this row lives under (o1:/a1:
+	// namespace, derived by storeKeyFor) and the attempt handle it belongs
+	// to. put enforces key == Logical, so every row ATTESTS its own
+	// authority — the store self-proves the o-keying instead of trusting
+	// the call site; a row written without a claim gets the key stamped at
+	// persist time.
+	Logical    string   `json:"logical,omitempty"`
+	AttemptID  string   `json:"attempt_id,omitempty"`
+	AttemptIDs []string `json:"attempt_ids,omitempty"`
 }
 
 // resultStore is the T2 host's persistence for node results. It is NOT the
@@ -94,6 +103,7 @@ type resultStore struct {
 // field is unregistered and when it is registered but not actually copied.
 // Plain value fields (string, numbers, bool) need no copy and pass.
 func cloneStored(r storedResult) storedResult {
+	r.AttemptIDs = slices.Clone(r.AttemptIDs)
 	r.Facts = slices.Clone(r.Facts)
 	r.References = slices.Clone(r.References)
 	return r
@@ -126,6 +136,37 @@ func newResultStore(dir string) (*resultStore, error) {
 			return nil, fmt.Errorf("[T2.RESULT_STORE] corrupt result store: %w", err)
 		}
 	}
+	// Migrate pre-W5 bare-key rows into the a1: alias namespace: the old
+	// operation_id becomes the sealed attempt handle, and the row key becomes
+	// its explicit a1: mapping. Mapping is not promotion — the row never
+	// enters o1: dedup. A legacy key that already spells a reserved namespace
+	// is ambiguous (it can equal a new derived key); fail loud instead of
+	// silently merging two operations.
+	migrated := false
+	next := make(map[string]storedResult, len(rs.data))
+	for key, row := range rs.data {
+		if row.Logical == "" && len(row.attemptIDs()) == 0 {
+			if strings.HasPrefix(key, adopt.OKeyPrefix) || strings.HasPrefix(key, adopt.LegacyAttemptPrefix) {
+				return nil, fmt.Errorf("[T2.RESULT_STORE] legacy row key %q uses a reserved authority namespace without a seal — migrate the store explicitly (W5: a pre-W5 bare key can spell a derived a1:/o1: key and silently merge two operations)", key)
+			}
+			newKey := adopt.LegacyAttemptKey(key)
+			if _, exists := rs.data[newKey]; exists {
+				return nil, fmt.Errorf("[T2.RESULT_STORE] legacy row %q maps to %q which already exists — store collision; migrate the store explicitly", key, newKey)
+			}
+			row.Logical = newKey
+			row.AttemptID = key
+			next[newKey] = row
+			migrated = true
+			continue
+		}
+		next[key] = row
+	}
+	if migrated {
+		rs.data = next
+		if err := rs.persistLocked(next); err != nil {
+			return nil, fmt.Errorf("[T2.RESULT_STORE] legacy migration write failed: %v", err)
+		}
+	}
 	return rs, nil
 }
 
@@ -140,58 +181,131 @@ func validateStoredResult(opID string, r storedResult) error {
 	return nil
 }
 
-// put stores a result under opID. Batch-0 #2 (commit-side o-key dedup):
-// CommittedResults(o)≤1 is now an explicit guard — a second put for an
-// already-committed opID with a different RECEIPT returns ErrAlreadyCommitted
-// instead of silently overwriting (the schema's "conforming by construction"
-// depends on adoption ⊆ ledger; the store enforces it at the commit point).
-// Scope note: this guard keys on the receipt only. The input-binding face
-// (same o with a different κ must conflict) is NOT enforced here: the entry
-// layer checks κ before calling the store, and the receipt-only key here is
-// the remaining RV-02 gap, tracked separately.
+// attemptIDs returns the deduped set of attempt handles sealed to this row:
+// the primary AttemptID (pre-W5 shape) plus the growth list AttemptIDs.
+func (r storedResult) attemptIDs() []string {
+	out := make([]string, 0, len(r.AttemptIDs)+1)
+	if r.AttemptID != "" {
+		out = append(out, r.AttemptID)
+	}
+	for _, id := range r.AttemptIDs {
+		if id != "" && !containsString(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// hasAttempt reports whether id is sealed to this row. The seal is the row's
+// own reverse index: no external routing table to keep in sync or restore.
+func (r storedResult) hasAttempt(id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, a := range r.attemptIDs() {
+		if a == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *storedResult) sealAttempts(ids []string) {
+	for _, id := range ids {
+		if id == "" || r.hasAttempt(id) {
+			continue
+		}
+		r.AttemptIDs = append(r.AttemptIDs, id)
+	}
+}
+
+func containsString(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// put writes a formal result under the durable AUTHORITY key (W5 restatement):
+// rows live in the o1:/a1: namespaces derived by storeKeyFor — never under
+// the attempt handle as a dedup identity. Three guards, in order:
+//   - Seal: a row that claims an authority (r.Logical) must claim exactly the
+//     key it is written under; the claim is stamped into what persists, so
+//     every stored row attests its own authority.
+//   - One row per attempt: an attempt (AttemptID) may hold a formal row under
+//     exactly one authority key — re-claiming it elsewhere is refused (the
+//     migration mapping is not a promotion, and mapping must not fork into a
+//     second authority).
+//   - κ decides the conflict, NEVER the receipt string: same key + same κ →
+//     reuse (the committed row, receipt and facts included, is immutable);
+//     same key + different κ → ErrAlreadyCommitted. The old receipt-comparison
+//     form was exactly what the review rejected (B0-RV-02: an idempotence
+//     claim reduced to a receipt comparison); receipt is now a payload label.
 //
-// Publish-after-persist (external audit GC#28 / GH#51; the reviewer's
-// B0-RV-03): the previous order assigned into rs.data BEFORE writing the
-// file, so a failed write left the new value visible in memory while the
-// file did not have it — a phantom committed result that a reader (and
-// queryForReconciliation) would serve, which vanished on restart. Now the
-// candidate map is persisted first and published only after the durable file
-// has been replaced: put returning nil means the value is visible in memory
-// AND in the file; put returning an error means nothing changed.
-//
-// Premises of that equivalence: ONE live store per directory (a second
-// instance in the same directory keeps its own map and whole-file replace
-// clobbers the other's writes — cross-instance consistency is R9-F5 in the
-// campaign minor ledger, tracked separately, not claimed here), and the
-// statement covers the stored record
-// map — BOTH the read faces' results and the put argument alias the stored
-// Facts/References arrays, so every storedResult slice must be treated as
-// immutable by callers (defensive copies are a separate item). Keys are
-// expected to be valid UTF-8: a non-UTF-8 key is not representable in the
-// JSON file and comes back different after a restart.
-//
-// Scope of the guarantee: visible-file atomicity via same-directory rename.
-// There is NO fsync, so this is not a crash/power-loss durability claim
-// (tracked separately, GH#11). Two consequences worth stating: (a) rename
-// needs write permission on the DIRECTORY, so making this file read-only no
-// longer blocks a put — protect the directory instead (a read-only file also
-// stops nothing that a same-directory replace would do); (b) a process that
-// dies between the rename and the in-memory publish leaves the file ahead of
-// the caller's knowledge, which is an unknown — never a phantom success.
-func (rs *resultStore) put(opID string, r storedResult) error {
+// Persistence precedes publication: the file is written, fsynced and renamed
+// before rs.data flips, so a failed write leaves no committed-but-undurable
+// divergence on the read faces (the !35 discipline absorbed in single-file
+// form; !35 keeps the full failure-matrix suite).
+func (rs *resultStore) put(key string, r storedResult) error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	if err := validateStoredResult(opID, r); err != nil {
+	if err := validateStoredResult(key, r); err != nil {
 		return err
 	}
-	if prev, ok := rs.data[opID]; ok && prev.Receipt != r.Receipt {
-		return fmt.Errorf("ErrAlreadyCommitted: opID %q already has a committed result with receipt %q (CommittedResults(o)≤1; new receipt %q rejected — same-material retry should use serve, new-material should use a new op)", opID, prev.Receipt, r.Receipt)
+	if r.Logical != "" && r.Logical != key {
+		return fmt.Errorf("ErrKeySealMismatch: put key %q contradicts the row's attested authority %q — the authority key is derived, not declared", key, r.Logical)
+	}
+	incoming := r.attemptIDs()
+	for _, id := range incoming {
+		for existing, row := range rs.data {
+			if row.hasAttempt(id) && existing != key {
+				return fmt.Errorf("ErrAttemptClaimConflict: attempt %q already holds a formal row under key %q — re-claiming it under %q would mint a second authority for one attempt", id, existing, key)
+			}
+		}
+	}
+	r.Logical = key
+	if prev, ok := rs.data[key]; ok {
+		if prev.CmdDigest != r.CmdDigest {
+			return fmt.Errorf("ErrAlreadyCommitted: authority key %q already has a committed result bound to kappa %q — re-put with kappa %q conflicts (CommittedResults(o)<=1; changed material never overwrites; same-material retry takes the reuse path)", key, prev.CmdDigest, r.CmdDigest)
+		}
+		// Reuse: the payload (receipt/facts) stays immutable, but every
+		// attempt that legally reused the row is added to its seal set, so
+		// the row remains queryable by each attempt's own handle.
+		var fresh []string
+		for _, id := range incoming {
+			if !prev.hasAttempt(id) {
+				fresh = append(fresh, id)
+			}
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		next := make(map[string]storedResult, len(rs.data))
+		for k, v := range rs.data {
+			next[k] = v
+		}
+		row := cloneStored(prev)
+		row.sealAttempts(fresh)
+		if row.AttemptID == "" && len(row.AttemptIDs) > 0 {
+			row.AttemptID = row.AttemptIDs[0]
+		}
+		next[key] = row
+		return rs.persistLocked(next)
 	}
 	next := make(map[string]storedResult, len(rs.data)+1)
 	for k, v := range rs.data {
 		next[k] = v
 	}
-	next[opID] = cloneStored(r)
+	next[key] = cloneStored(r)
+	return rs.persistLocked(next)
+}
+
+// persistLocked writes next durably, then publishes it as rs.data. The caller
+// holds rs.mu. Persistence precedes publication: a failed write leaves the
+// in-memory read faces on the previous map (the G3 ordering discipline).
+func (rs *resultStore) persistLocked(next map[string]storedResult) error {
 	raw, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
@@ -258,11 +372,31 @@ func replaceFileAtomic(path string, raw []byte) error {
 	return nil
 }
 
-func (rs *resultStore) get(opID string) (storedResult, bool) {
+func (rs *resultStore) get(handle string) (storedResult, bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	r, ok := rs.data[opID]
+	r, _, ok := rs.resolveLocked(handle)
 	return cloneStored(r), ok
+}
+
+// resolveLocked maps any host handle — an authority key (o1:/a1:), a legacy
+// bare-key injection, or an attempt id — to (row, key, found). Attempt ids
+// resolve THROUGH THE ROW'S OWN SEAL (AttemptID/AttemptIDs) first: a handle
+// may be a late attempt that reused an existing authority row, so the key
+// fallback (dumb fixture surface / legacy bare keys) comes second. No
+// external routing table: the seal set is persisted inside the row.
+// Deterministic under map order via sortedKeys.
+func (rs *resultStore) resolveLocked(handle string) (storedResult, string, bool) {
+	for _, k := range sortedKeys(rs.data) {
+		if v := rs.data[k]; v.hasAttempt(handle) {
+			return v, k, true
+		}
+	}
+	if r, ok := rs.data[handle]; ok {
+		return r, handle, true
+	}
+	return storedResult{}, "", false
+
 }
 
 // lookupByBusinessRequest finds the LATEST result for a business request
@@ -568,6 +702,7 @@ type t2Host struct {
 	machine  *adopt.Machine
 	store    *resultStore
 	registry *knowledgeRegistry
+	active   sync.Map // logical node currently entering execution in this host
 }
 
 func newT2Host(t *testing.T, dir string) *t2Host {
@@ -688,6 +823,45 @@ func requestForT2(op, revision, evidence, digest, brID string) *adopt.Request {
 	}
 }
 
+// requestForT2O is requestForT2 with an EXPLICIT logical execution (W5).
+// Helpers deliberately mint no default o: a default would silently merge
+// reviewer issue #50's revision scenario (er-1/er-2 under one business
+// request) into a single logical execution — defining revision semantics is
+// #50/G3's charter, not W5's (issue #33 confirmation 2, recorded for 邢).
+func requestForT2O(op, revision, evidence, digest, brID string, o *ledger.LogicalExecution) *adopt.Request {
+	req := requestForT2(op, revision, evidence, digest, brID)
+	req.Identity.LogicalExecution = o
+	return req
+}
+
+// storeKeyFor resolves the durable authority key for one attempt (W5
+// restatement — bind at commit). The logical execution comes from the
+// machine's ADOPTED PIN (adopt.LogicalKey), never from the caller's
+// re-declaration: a self-report may only CROSS-CHECK the pin, and a diverged
+// self-report fails loud (self-reported authority is the exact form
+// B0-RV-02 rejected). An attempt with no pinned logical execution is MAPPED
+// into the a1: migration namespace — readable, writable, never deduping
+// against o1:, never promoted (169 §二.1 alias reading, 邢 "拒绝或被映射").
+func (h *t2Host) storeKeyFor(opID string, req *adopt.Request) (string, error) {
+	pin, pinned := h.machine.LogicalKey(opID)
+	if req != nil && req.Identity.LogicalExecution != nil {
+		if !pinned {
+			return "", fmt.Errorf("[W5.SELFREPORT_MISMATCH] %s: request claims logical_execution %v but adoption pinned none — authority resolves from the adopted pin, a diverged self-report is rejected", opID, *req.Identity.LogicalExecution)
+		}
+		if *req.Identity.LogicalExecution != *pin {
+			return "", fmt.Errorf("[W5.SELFREPORT_MISMATCH] %s: request claims logical_execution %v but the adopted pin holds %v — authority resolves from the adopted pin, a diverged self-report is rejected", opID, *req.Identity.LogicalExecution, *pin)
+		}
+	}
+	if !pinned {
+		return adopt.LegacyAttemptKey(opID), nil
+	}
+	key, ok := adopt.OKey(pin)
+	if !ok {
+		return "", fmt.Errorf("[W5.PARTIAL_PIN] %s: the adopted pin is partial (%v) — a partial tuple has no authority key (schema M-1 atomicity)", opID, *pin)
+	}
+	return key, nil
+}
+
 // dispatchRequiredGrants is the EFFECT-level grant an execution path must be
 // covered by before it may adopt/dispatch (MR !2 X3-12/RV-01): read alone
 // authorizes serving results, never producing new business effects.
@@ -750,16 +924,18 @@ func (h *t2Host) nodeEntry(opID string, callerGrants []ledger.Grant) (storedResu
 	if !grantsCoverRead(callerGrants, []ledger.Grant{{Kind: "data", Selector: "ledger://credit/e2e", Actions: []string{"read"}, Effect: "none"}}) {
 		return storedResult{}, fmt.Errorf("[T2.NODE_ENTRY] %s: caller not authorized to read stored results (grants empty or missing the data-read the result was produced under — the D-04 downgraded form)", opID)
 	}
-	// check the machine state — if completed, serve the stored result
-	if s := h.machine.State(opID); s != adopt.StateCompleted {
-		return storedResult{}, fmt.Errorf("[T2.NODE_ENTRY] %s: operation not completed (state=%v)", opID, s)
-	}
-	// serve from the store
 	r, ok := h.store.get(opID)
 	if !ok {
 		return storedResult{}, fmt.Errorf("[T2.NODE_ENTRY] %s: no stored result found", opID)
 	}
-	return r, nil
+	owner := opID
+	if r.hasAttempt(opID) && r.AttemptID != "" {
+		owner = r.AttemptID
+	}
+	if h.machine.State(owner) != adopt.StateCompleted {
+		return storedResult{}, fmt.Errorf("[T2.NODE_ENTRY] %s: operation not completed", opID)
+	}
+	return r.delivered(), nil
 }
 
 // ---------------------------------------------------------------------------
@@ -879,6 +1055,23 @@ func (h *t2Host) nodeEntryExec(opID string, callerGrants []ledger.Grant, nodeKin
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: caller not authorized (the E5/D-04 face preserved)", opID)
 	}
 
+	if first != nil && first.req != nil && first.req.Identity.LogicalExecution != nil {
+		key, valid := adopt.OKey(first.req.Identity.LogicalExecution)
+		if !valid {
+			return NodeOutcome{}, fmt.Errorf("incomplete logical execution")
+		}
+		if _, busy := h.active.LoadOrStore(key, true); busy {
+			return NodeOutcome{}, fmt.Errorf("logical execution in flight")
+		}
+		defer h.active.Delete(key)
+		stored, found, err := h.priorLogicalResult(key, opID, first.req)
+		if err != nil {
+			return NodeOutcome{}, err
+		}
+		if found {
+			return NodeOutcome{Branch: "A-retry", Result: stored}, nil
+		}
+	}
 	// Branch A: same-instance retry — completed + stored → serve original,
 	// but only under the SAME command material (MR !2 X3-13/RV-02): the retry
 	// carries κ_new via first.req.PayloadDigest and must equal the stored
@@ -892,10 +1085,13 @@ func (h *t2Host) nodeEntryExec(opID string, callerGrants []ledger.Grant, nodeKin
 		if first == nil || first.req == nil {
 			return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: retry of a completed op requires command material (digest) — historical read is a separate operation", opID)
 		}
+		if r.Logical != "" && strings.HasPrefix(r.Logical, adopt.OKeyPrefix) {
+			return NodeOutcome{}, fmt.Errorf("logical execution identity required")
+		}
 		if first.req.PayloadDigest != r.CmdDigest {
 			return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: command conflict — retry digest %q ≠ stored binding %q (same execution, changed material ⇒ Conflict)", opID, first.req.PayloadDigest, r.CmdDigest)
 		}
-		return NodeOutcome{Branch: "A-retry", Result: r}, nil
+		return NodeOutcome{Branch: "A-retry", Result: r.delivered()}, nil
 	}
 	// A stored result with no local machine record means the result store
 	// and the ledger disagree (e.g. the ledger was lost while the result
@@ -951,17 +1147,79 @@ func (h *t2Host) nodeEntryExec(opID string, callerGrants []ledger.Grant, nodeKin
 	if o2 := h.machine.Dispatch(opID, chainGrants()); o2.Status != "dispatched" {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: branch C dispatch = %q: %s", opID, o2.Status, o2.Detail)
 	}
+	// W5: the formal result is stored under the derived authority key (pin
+	// of the adoption), never under the attempt handle.
+	fkey, ferr := h.storeKeyFor(opID, first.req)
+	if ferr != nil {
+		return NodeOutcome{}, ferr
+	}
 	result := storedResult{
 		Receipt:       fmt.Sprintf("receipt:%s:model:%s", opID, v.kind),
 		Facts:         []string{"model_port_verdict:" + v.kind},
 		BusinessReqID: first.req.Identity.BusinessRequestID,
 		EvaluationRev: first.req.Identity.EvaluationRevision,
 		CmdDigest:     first.req.PayloadDigest,
+		AttemptID:     opID,
 	}
-	if err := h.store.put(opID, result); err != nil {
+	if err := h.store.put(fkey, result); err != nil {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: branch C store put: %w", opID, err)
 	}
-	return NodeOutcome{Branch: "C-model", Result: result, Verdict: v}, nil
+	result, _ = h.store.get(fkey)
+	return NodeOutcome{Branch: "C-model", Result: result.delivered(), Verdict: v}, nil
+}
+
+// delivered omits the growing lookup index from the immutable execution response.
+func (r storedResult) delivered() storedResult {
+	r.AttemptIDs = nil
+	return r
+}
+
+// priorLogicalResult matches the request to the original adoption and completion.
+// A ledger event alone, or a result row alone, cannot authorize another execution.
+func (h *t2Host) priorLogicalResult(key, attempt string, req *adopt.Request) (storedResult, bool, error) {
+	var empty storedResult
+	if strings.HasPrefix(attempt, adopt.OKeyPrefix) || strings.HasPrefix(attempt, adopt.LegacyAttemptPrefix) {
+		return empty, false, fmt.Errorf("reserved attempt handle")
+	}
+	if h.machine.State(attempt) != "" {
+		pin, ok := h.machine.LogicalKey(attempt)
+		if !ok || *pin != *req.Identity.LogicalExecution {
+			return empty, false, fmt.Errorf("attempt already bound to another logical execution")
+		}
+	}
+	if existing, ok := h.store.get(attempt); ok && existing.Logical != key {
+		return empty, false, fmt.Errorf("attempt already bound to another logical execution")
+	}
+	row, recorded := h.store.get(key)
+	events, err := h.machine.Events()
+	if err != nil {
+		return empty, false, err
+	}
+	for _, ev := range events {
+		if ev.Outcome.Status != "adopted" || ev.Identity.LogicalExecution == nil || *ev.Identity.LogicalExecution != *req.Identity.LogicalExecution {
+			continue
+		}
+		if ev.Idempotency == nil || ev.Idempotency.PayloadDigest != req.PayloadDigest || ev.Identity.BusinessRequestID != req.Identity.BusinessRequestID ||
+			ev.Identity.EvaluationRevision != req.Identity.EvaluationRevision || ev.Versions != req.Versions {
+			return empty, false, fmt.Errorf("logical execution command conflict")
+		}
+		if !recorded || row.AttemptID != ev.Identity.OperationID || row.CmdDigest != req.PayloadDigest ||
+			h.machine.State(ev.Identity.OperationID) != adopt.StateCompleted || h.machine.TornTail() {
+			return empty, false, fmt.Errorf("logical execution pending reconciliation")
+		}
+		if !row.hasAttempt(attempt) {
+			alias := row
+			alias.sealAttempts([]string{attempt})
+			if err := h.store.put(key, alias); err != nil {
+				return empty, false, err
+			}
+		}
+		return row.delivered(), true, nil
+	}
+	if recorded {
+		return empty, false, fmt.Errorf("formal result missing its original adoption")
+	}
+	return empty, false, nil
 }
 
 // commitOutcome is the shared completion tail for the B effect path (C
@@ -980,19 +1238,36 @@ func (h *t2Host) commitOutcome(opID string, first *firstExecInput, branch string
 	if o2 := h.machine.Dispatch(opID, chainGrants()); o2.Status != "dispatched" {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: %s dispatch = %q: %s", opID, branch, o2.Status, o2.Detail)
 	}
-	if err := h.store.put(opID, r); err != nil {
+	// W5: authority key from the adopted pin (see storeKeyFor) — the attempt
+	// handle rides along as a read-only seal witness.
+	fkey, ferr := h.storeKeyFor(opID, first.req)
+	if ferr != nil {
+		return NodeOutcome{}, ferr
+	}
+	r.AttemptID = opID
+	if err := h.store.put(fkey, r); err != nil {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: %s store put: %w", opID, branch, err)
 	}
 	if o3 := h.machine.MarkCompleted(opID); o3.Status != "completed" {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: %s complete = %q: %s", opID, branch, o3.Status, o3.Detail)
 	}
-	return NodeOutcome{Branch: branch, Result: r}, nil
+	r, _ = h.store.get(fkey)
+	return NodeOutcome{Branch: branch, Result: r.delivered()}, nil
 }
 
 // adoptAndDispatch is the standard first-pass flow: adopt + dispatch +
 // store the receipt. Returns the outcome for assertions.
 func (h *t2Host) adoptAndDispatch(op, revision, evidence, digest, brID string, receipt string, facts []string) adopt.Outcome {
-	o := h.machine.Adopt(requestForT2(op, revision, evidence, digest, brID))
+	return h.adoptAndDispatchO(op, revision, evidence, digest, brID, receipt, facts, nil)
+}
+
+// adoptAndDispatchO is the W5-aware twin: an explicit logical execution (nil
+// = the legacy mapping path, records land in the a1: namespace under
+// storeKeyFor). All 12 legacy callers keep the plain shape unchanged.
+func (h *t2Host) adoptAndDispatchO(op, revision, evidence, digest, brID string, receipt string, facts []string, o4 *ledger.LogicalExecution) adopt.Outcome {
+	req := requestForT2(op, revision, evidence, digest, brID)
+	req.Identity.LogicalExecution = o4
+	o := h.machine.Adopt(req)
 	if o.Status != "adopted" {
 		return o
 	}
@@ -1002,12 +1277,17 @@ func (h *t2Host) adoptAndDispatch(op, revision, evidence, digest, brID string, r
 	}
 	// store the result in the T2 host layer (the ledger records the
 	// dispatch decision; the store holds the receipt/facts payload)
-	if err := h.store.put(op, storedResult{
+	fkey, ferr := h.storeKeyFor(op, req)
+	if ferr != nil {
+		h.t.Fatalf("T2 authority key resolve failed: %v", ferr)
+	}
+	if err := h.store.put(fkey, storedResult{
 		Receipt:       receipt,
 		Facts:         facts,
 		BusinessReqID: brID,
 		EvaluationRev: revision,
 		CmdDigest:     digest,
+		AttemptID:     op,
 	}); err != nil {
 		h.t.Fatalf("T2 result store put failed: %v", err)
 	}
@@ -1088,30 +1368,38 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 
 // TestT2Store_PutDedupGuard probes batch-0 #2 (CommittedResults(o)≤1 at
 // the commit point): a second put for an already-committed opID with a
-// DIFFERENT receipt is rejected with ErrAlreadyCommitted and the
-// committed result is retained; the SAME receipt re-put is the
-// idempotent serve path and must stay green. Mutation probe: delete the
-// prev.Receipt != r.Receipt guard in put and the different-receipt legs
-// of this test fail.
+// DIFFERENT material (κ₂≠κ₁) under the same authority key is rejected with
+// ErrAlreadyCommitted and the committed result is retained; the SAME κ re-put
+// is the idempotent serve path and must stay green. W5 (B0-RV-02) restated
+// this probe onto κ: the old legs keyed the receipt STRING — exactly the
+// "idempotence reduced to a receipt comparison" collapse the review named —
+// and the fixture even disguised receipts as r-kappa-N. The receipt is now a
+// payload label: the reuse leg deliberately re-puts with a DIFFERENT receipt.
+// Mutation probe: revert the κ guard to a receipt guard and the last two
+// legs fail.
 func TestT2Store_PutDedupGuard(t *testing.T) {
 	rs, err := newResultStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rs.put("op-dedup", storedResult{Receipt: "r-kappa-1", BusinessReqID: "br-dedup", EvaluationRev: "er-1"}); err != nil {
+	if err := rs.put("op-dedup", storedResult{Receipt: "r-kappa-1", BusinessReqID: "br-dedup", EvaluationRev: "er-1", CmdDigest: "k-1"}); err != nil {
 		t.Fatal(err)
 	}
 	// different material (κ₂≠κ₁): conflict — rejected, original retained
-	err = rs.put("op-dedup", storedResult{Receipt: "r-kappa-2", BusinessReqID: "br-dedup", EvaluationRev: "er-1"})
+	err = rs.put("op-dedup", storedResult{Receipt: "r-kappa-1", BusinessReqID: "br-dedup", EvaluationRev: "er-1", CmdDigest: "k-2"})
 	if err == nil || !strings.Contains(err.Error(), "ErrAlreadyCommitted") {
-		t.Fatalf("batch0#2 probe: different-receipt re-put = err %v, want ErrAlreadyCommitted — a silent overwrite would break CommittedResults(o)≤1", err)
+		t.Fatalf("batch0#2 probe: different-kappa re-put (same receipt) = err %v, want ErrAlreadyCommitted — a silent overwrite would break CommittedResults(o)≤1", err)
 	}
-	if r, ok := rs.get("op-dedup"); !ok || r.Receipt != "r-kappa-1" {
-		t.Fatalf("batch0#2 probe: stored receipt = %q (ok=%v), want r-kappa-1 — a rejected put must NOT overwrite the committed result", r.Receipt, ok)
+	if r, ok := rs.get("op-dedup"); !ok || r.CmdDigest != "k-1" {
+		t.Fatalf("batch0#2 probe: stored kappa = %q (ok=%v), want k-1 — a rejected put must NOT overwrite the committed result", r.CmdDigest, ok)
 	}
-	// same material (κ match): idempotent re-put is the serve path
-	if err := rs.put("op-dedup", storedResult{Receipt: "r-kappa-1", BusinessReqID: "br-dedup", EvaluationRev: "er-1"}); err != nil {
-		t.Fatalf("batch0#2 probe: same-receipt re-put = err %v, want nil — same-material retry is the serve path, not a conflict", err)
+	// same material (κ match), DIFFERENT receipt: still the idempotent serve
+	// path — receipt text must not flip the verdict (self-labels are inert)
+	if err := rs.put("op-dedup", storedResult{Receipt: "r-kappa-9", BusinessReqID: "br-dedup", EvaluationRev: "er-1", CmdDigest: "k-1"}); err != nil {
+		t.Fatalf("batch0#2 probe: same-kappa re-put with a different receipt = err %v, want nil — same-material retry is the serve path, not a conflict", err)
+	}
+	if r, _ := rs.get("op-dedup"); r.Receipt != "r-kappa-1" {
+		t.Fatalf("W5 probe: reuse must leave the committed receipt immutable, got %q", r.Receipt)
 	}
 }
 

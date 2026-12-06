@@ -97,7 +97,7 @@ func TestT2KnowledgeProvenance_AuditRepro(t *testing.T) {
 	// present somewhere in the artifacts (the audit's Contains leg alone
 	// would go green on an empty or unrelated needle).
 	persistedRows := readPersistedResults(t, dir)
-	row, ok := persistedRows["op-history"]
+	row, ok := persistedRows[adopt.LegacyAttemptKey("op-history")]
 	if !ok {
 		t.Fatalf("op-history has no persisted result row")
 	}
@@ -197,8 +197,8 @@ func TestT2KnowledgeProvenance_HistoryPinnedToServedVersion(t *testing.T) {
 	}
 
 	rows := readPersistedResults(t, dir)
-	if rows["op-hist-v1"].KnowledgeVersion != "1.0.0" || rows["op-hist-v2"].KnowledgeVersion != "2.0.0" {
-		t.Fatalf("persisted versions = (v1:%q, v2:%q), want (1.0.0, 2.0.0)", rows["op-hist-v1"].KnowledgeVersion, rows["op-hist-v2"].KnowledgeVersion)
+	if rows[adopt.LegacyAttemptKey("op-hist-v1")].KnowledgeVersion != "1.0.0" || rows[adopt.LegacyAttemptKey("op-hist-v2")].KnowledgeVersion != "2.0.0" {
+		t.Fatalf("persisted versions = (v1:%q, v2:%q), want (1.0.0, 2.0.0)", rows[adopt.LegacyAttemptKey("op-hist-v1")].KnowledgeVersion, rows[adopt.LegacyAttemptKey("op-hist-v2")].KnowledgeVersion)
 	}
 }
 func TestT2KnowledgeProvenance_VetoResultCarriesProvenance(t *testing.T) {
@@ -239,7 +239,7 @@ func TestT2KnowledgeProvenance_VetoResultCarriesProvenance(t *testing.T) {
 		t.Fatalf("retried veto provenance = (%q,%q), want (%q,%q)", got.Result.KnowledgeUsed, got.Result.KnowledgeVersion, method.ID, method.Version)
 	}
 	rows := readPersistedResults(t, dir)
-	if rows["op-veto"].KnowledgeUsed != method.ID || rows["op-veto"].KnowledgeVersion != method.Version {
-		t.Fatalf("persisted veto provenance = (%q,%q), want (%q,%q)", rows["op-veto"].KnowledgeUsed, rows["op-veto"].KnowledgeVersion, method.ID, method.Version)
+	if rows[adopt.LegacyAttemptKey("op-veto")].KnowledgeUsed != method.ID || rows[adopt.LegacyAttemptKey("op-veto")].KnowledgeVersion != method.Version {
+		t.Fatalf("persisted veto provenance = (%q,%q), want (%q,%q)", rows[adopt.LegacyAttemptKey("op-veto")].KnowledgeUsed, rows[adopt.LegacyAttemptKey("op-veto")].KnowledgeVersion, method.ID, method.Version)
 	}
 }
