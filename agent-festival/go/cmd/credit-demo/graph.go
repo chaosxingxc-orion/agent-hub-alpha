@@ -233,6 +233,11 @@ func (s *Service) graph(p *Plan, withVerify bool) (*Graph, error) {
 			g.Run.Decision = fmt.Sprint(run.Decision["level"])
 		}
 		g.Run.Blocked = blockReasonOf(run)
+		if b := g.Run.Blocked; b != nil && b.Code == "POLICY_REJECTED" && b.Confirmation == nil {
+			if bound, err := s.pendingCreditConfirmation(run); err == nil {
+				b.Confirmation = &bound
+			}
+		}
 		if run.Reconciliation != nil {
 			c := *run.Reconciliation
 			g.Run.Reconciliation = &c

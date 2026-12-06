@@ -96,6 +96,9 @@ type Run struct {
 	ReplaySteps []map[string]any    `json:"replay_steps,omitempty"`
 	// LeaseRefusals: executors on another model that asked for this run (AR-04 review P2).
 	LeaseRefusals []LeaseRefusal `json:"lease_refusals,omitempty"`
+
+	Confirmations []CreditConfirmationReceipt `json:"credit_confirmations,omitempty"`
+
 	// Blocked says why a blocked run stopped, as a stable code and a short
 	// note built from fixed text and identifiers only (never a raw error).
 	Blocked *BlockReason `json:"blocked,omitempty"`
@@ -693,6 +696,8 @@ type BlockReason struct {
 	// what was done (BLOCKED FLAGGED RESTORED PENDING_REVIEW).
 	Source      string `json:"source,omitempty"`
 	Disposition string `json:"disposition,omitempty"`
+
+	Confirmation *CreditConfirmation `json:"confirmation,omitempty"`
 }
 
 // blockReasonOf is the projected reason of a blocked run. Runs blocked before
@@ -1185,6 +1190,10 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank, que
 		s.mu.Unlock()
 		return "", err
 	}
+	if !s.creditEffectNode(r, step) {
+		s.mu.Unlock()
+		return "", errAdoptionRejected
+	}
 	if r.Decision == nil {
 		s.mu.Unlock()
 		return "", fmt.Errorf("no adopted judgment: nothing may be dispatched")
@@ -1214,6 +1223,14 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank, que
 		return "", errAdoptionRejected
 	}
 	if state == adopt.StateAdopted {
+		// A released refusal authorizes only its original command.
+		if n := len(r.Confirmations); n > 0 {
+			b := r.Confirmations[n-1].Binding
+			if r.Binding == nil || b != creditConfirmation(r, step, b.RefusalSeq) {
+				s.mu.Unlock()
+				return "", errCallConflict
+			}
+		}
 		grants := s.liveGrants(r)
 		out := m.Dispatch(op, grants)
 		if out.Failure == adopt.FailureStorage {
@@ -1232,7 +1249,12 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank, que
 				if st := r.Steps[step]; st != nil {
 					st.Status, st.Activity, st.FinishedAt = "blocked", "派发被拒，等待控制面重新确认", ""
 				}
-				s.blockRun(r, BlockReason{Code: "POLICY_REJECTED", Cause: "GRANT_REVOKED", Disposition: "BLOCKED",
+				var binding *CreditConfirmation
+				if r.Binding != nil && out.Event != nil {
+					b := creditConfirmation(r, step, out.Event.ArbitrationSeq)
+					binding = &b
+				}
+				s.blockRun(r, BlockReason{Confirmation: binding, Code: "POLICY_REJECTED", Cause: "GRANT_REVOKED", Disposition: "BLOCKED",
 					Note: "等待控制面按获准规约重新确认"}, out.Detail)
 			}
 			saveErr := s.save()
