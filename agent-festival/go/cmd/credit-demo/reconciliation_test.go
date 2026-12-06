@@ -49,7 +49,9 @@ func TestRestartReconcilesAdoptionBeforeExecution(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "extra-dispatch":
-				if out := s.machines[r.ID].Dispatch("op-"+r.ID, s.liveGrants(r)); out.Status != "dispatched" {
+				p := s.st.Plans[r.PlanID][r.PlanVersion-1]
+				op := nodeExecutionOf(r, p, "judge").operationID()
+				if out := s.machines[r.ID].Dispatch(op, s.liveGrants(r)); out.Status != "dispatched" {
 					t.Fatal(out)
 				}
 			case "torn-tail":
