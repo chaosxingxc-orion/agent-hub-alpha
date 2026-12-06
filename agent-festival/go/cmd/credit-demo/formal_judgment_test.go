@@ -242,7 +242,8 @@ func TestRecordContradictingTheLedgerBlocks(t *testing.T) {
 
 // X5. The completion fills in what a crash left out. It never replaces a
 // decision the snapshot already holds under the same operation: such a
-// snapshot contradicts the record, and the run is blocked.
+// snapshot contradicts the record, and the run is blocked. The ledger is
+// not written: the record is not adopted over the other decision.
 func TestRecordNeverReplacesAnotherDecisionOfTheOperation(t *testing.T) {
 	e, s, r, job, op := readyRun(t, ar04Agents())
 	before := captureDisk(t, e, r.ID)
@@ -251,8 +252,29 @@ func TestRecordNeverReplacesAnotherDecisionOfTheOperation(t *testing.T) {
 	}
 	before.restore(t, e, r.ID, true, true)
 	putDecision(t, e, r.ID, op)
-	requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+	requireBlocked(t, e.open(), r.ID, "LEDGER_SNAPSHOT_MISMATCH")
 	if _, had := readDiskMaybe(e.ledgerPath(r.ID)); had {
 		t.Fatal("startup wrote into the ledger of a run it blocked")
+	}
+}
+
+// X6. A ledger deleted after a judgment is reported as it was before records
+// existed: by the adoption check's own cause. The record is not touched, and
+// startup does not rebuild the deleted ledger from it.
+func TestDeletedLedgerKeepsItsOwnCause(t *testing.T) {
+	e, s, r, job, op := readyRun(t, ar04Agents())
+	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
+		t.Fatal(err)
+	}
+	record, at := stampOf(t, s.formalPath(r.ID, op, kindJudgment))
+	if err := os.Remove(e.ledgerPath(r.ID)); err != nil {
+		t.Fatal(err)
+	}
+	requireBlocked(t, e.open(), r.ID, "LEDGER_SNAPSHOT_MISMATCH")
+	if _, had := readDiskMaybe(e.ledgerPath(r.ID)); had {
+		t.Fatal("startup rebuilt a deleted ledger from the record")
+	}
+	if after, again := stampOf(t, s.formalPath(r.ID, op, kindJudgment)); !sameStamp(record, after, at, again) {
+		t.Fatal("the restart changed the record")
 	}
 }

@@ -458,3 +458,24 @@ func TestFormalPublishLeavesNoPartialRecordUnderKill(t *testing.T) {
 	}
 	t.Logf("seed %d: %d records on disk after 6 kills, all complete", seed, total)
 }
+
+// F6. When the record cannot be written, the judgment stops with a storage
+// error, and nothing reaches the ledger.
+func TestJudgmentStopsWhenTheRecordCannotBeWritten(t *testing.T) {
+	e, s, r, job, _ := readyRun(t, ar04Agents())
+	// A file where the record's directory should be: the directory cannot be made.
+	if err := os.MkdirAll(filepath.Join(e.dir, "runs", r.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(e.dir, "runs", r.ID, "formal")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
+	if !errors.Is(err, errStorage) {
+		t.Fatalf("a record that cannot be written must stop the judgment, got: %v", err)
+	}
+	if events := ledgerEvents(t, s, r.ID); len(events) != 0 {
+		t.Fatalf("nothing may reach the ledger before the record, got %+v", events)
+	}
+}

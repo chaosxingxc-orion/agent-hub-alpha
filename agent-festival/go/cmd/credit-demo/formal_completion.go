@@ -23,7 +23,9 @@ const (
 
 // checkAtStartup is one run's startup check. Formal records lead the ledger
 // and the snapshot: both are first brought up to date with them, then the
-// adoption check judges the run. A failed ledger write during the completion
+// run is judged. The adoption check speaks first, so a ledger or a snapshot
+// that fails it keeps the cause it had before records existed. The records
+// are judged when the two agree. A failed ledger write during the completion
 // is an error, and startup stops.
 func (s *Service) checkAtStartup(r *Run, record func(*BlockReason)) (*reconcileIssue, error) {
 	completed, formal, err := s.completeFromRecords(r)
@@ -34,10 +36,10 @@ func (s *Service) checkAtStartup(r *Run, record func(*BlockReason)) (*reconcileI
 		record(&BlockReason{Note: "正式记录补齐了账本与快照", At: now(), Disposition: "COMPLETED_FROM_RECORD",
 			Source: "runs/" + r.ID + "/formal/" + formalName(rec.Op, rec.Kind)})
 	}
-	if formal != nil {
-		return formal, nil
+	if adoption := s.checkAdoptionSnapshot(r); adoption != nil {
+		return adoption, nil
 	}
-	return s.checkAdoptionSnapshot(r), nil
+	return formal, nil
 }
 
 // completeFromRecords brings one run's adoption ledger and snapshot up to date
@@ -60,12 +62,15 @@ func (s *Service) completeFromRecords(r *Run) ([]*formalRecord, *reconcileIssue,
 	if err != nil || m.TornTail() {
 		return nil, nil, nil // the adoption check reports the ledger
 	}
+	events, err := m.Events()
+	if err != nil {
+		return nil, nil, nil // the adoption check reports the ledger
+	}
 	var done []*formalRecord
 	for _, rec := range recs {
 		if stepRecorded(r, rec) {
 			continue
 		}
-		events, _ := m.Events()
 		if !placeable(r, events, rec) {
 			return done, issue(causeFormalMismatch, noteFormalMismatch), nil
 		}
@@ -76,6 +81,9 @@ func (s *Service) completeFromRecords(r *Run) ([]*formalRecord, *reconcileIssue,
 			}
 			if !ok {
 				return done, issue(causeFormalMismatch, noteFormalMismatch), nil
+			}
+			if events, err = m.Events(); err != nil {
+				return done, nil, err
 			}
 		}
 		projectFormal(r, rec)

@@ -213,7 +213,9 @@ func TestEffectRecordOnAnUndispatchedOperationBlocks(t *testing.T) {
 // X4. A pending record is completed only in the two shapes a crash leaves.
 // With a dispatch in the ledger that no snapshot step explains and a receipt
 // record on disk, or with the snapshot missing a step in the middle, a
-// restart blocks the run and writes nothing into the ledger.
+// restart blocks the run and writes nothing into the ledger. The ledger
+// and the snapshot do not agree there, so the cause is the adoption
+// check's own.
 func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 	t.Run("unexplained dispatch", func(t *testing.T) {
 		e, s, r, _, op := effectRun(t)
@@ -233,7 +235,7 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		ledger := readDisk(t, e.ledgerPath(r.ID))
-		requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+		requireBlocked(t, e.open(), r.ID, "LEDGER_SNAPSHOT_MISMATCH")
 		if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
 			t.Fatal("startup wrote into the ledger of a run it blocked")
 		}
@@ -245,7 +247,7 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 		}
 		ledger := readDisk(t, e.ledgerPath(r.ID))
 		trimSnapshot(t, e, r.ID, 2)
-		requireBlocked(t, e.open(), r.ID, causeFormalMismatch)
+		requireBlocked(t, e.open(), r.ID, "LEDGER_SNAPSHOT_MISMATCH")
 		if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
 			t.Fatal("startup wrote into the ledger of a run it blocked")
 		}
