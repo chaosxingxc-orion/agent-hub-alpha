@@ -1224,6 +1224,10 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 				return "", err
 			}
 		}
+	} else {
+		// An operation already dispatched is not dispatched again. It is only
+		// queried below, and the query must not hold the lock.
+		s.mu.Unlock()
 	}
 	// Wait for the provider's terminal answer by querying it.
 	status := s.awaitBank(br)

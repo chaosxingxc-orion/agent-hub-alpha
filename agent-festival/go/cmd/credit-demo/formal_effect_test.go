@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
 	trimLedger(t, e, r.ID, 1)
 	trimSnapshot(t, e, r.ID, 1)
 	restarted := e.open()
+	restarted.effectWait = 200 * time.Millisecond // a query of the empty bank must not hold the probe
 	got := requireOpen(t, restarted, r.ID)
 	if !strings.Contains(got.Receipt, "银行回执：approved") || got.ReceiptOf != "approved" {
 		t.Fatalf("the receipt was not completed from the record: %q", got.Receipt)
@@ -124,11 +126,70 @@ func TestEffectRedeliveryServesTheRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := e.open()
+	restarted.effectWait = 200 * time.Millisecond // a query of the empty bank must not hold the probe
 	start := time.Now()
 	again, err := restarted.Effect(r.ID, job.Token, "judge")
 	if err != nil || again != out || time.Since(start) > 2*time.Second {
 		t.Fatalf("the effect must be served from the record after a restart: %q %v, in %s", again, err, time.Since(start))
 	}
+}
+
+// effectReturns calls Effect in its own goroutine and fails when it does not
+// return in time: a call that hangs must fail the probe, not the suite.
+func effectReturns(t *testing.T, s *Service, runID, token string) string {
+	t.Helper()
+	type reply struct {
+		out string
+		err error
+	}
+	done := make(chan reply, 1)
+	go func() {
+		out, err := s.Effect(runID, token, "judge")
+		done <- reply{out, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("the effect called again failed: %v", r.err)
+		}
+		return r.out
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect called again did not return: it is blocked on the service's mutex")
+	}
+	return ""
+}
+
+// E6. An effect called again while its operation is still in flight, with no
+// terminal answer and so no record, must return. The operation is only
+// queried again.
+func TestEffectReentryInFlightReturns(t *testing.T) {
+	_, s, r, job, op := effectRun(t)
+	s.bank.TerminalDelay = time.Hour
+	s.effectWait = 20 * time.Millisecond
+	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.readFormal(r.ID, op, kindEffect); err != nil || got != nil {
+		t.Fatalf("premise: without a terminal answer there is no record: %+v %v", got, err)
+	}
+	if out := effectReturns(t, s, r.ID, job.Token); strings.HasPrefix(out, "RECEIPT=APPROVED") {
+		t.Fatalf("an operation still in flight has no receipt: %q", out)
+	}
+}
+
+// E7. A run from before records existed can hold a completed effect and no
+// record. An effect called again on it must return, as it did before.
+func TestEffectReentryWithoutARecordReturns(t *testing.T) {
+	e, s, r, job, op := effectRun(t)
+	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.formalPath(r.ID, op, kindEffect)); err != nil {
+		t.Fatal(err)
+	}
+	restarted := e.open()
+	restarted.effectWait = 20 * time.Millisecond
+	effectReturns(t, restarted, r.ID, job.Token)
 }
 
 // X3. A receipt record for an operation that was never dispatched contradicts
