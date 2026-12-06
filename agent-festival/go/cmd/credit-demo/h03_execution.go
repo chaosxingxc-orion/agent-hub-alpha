@@ -59,7 +59,7 @@ func (s *Service) h03Input(r *Run, p *Plan, node string) (H03BoundInput, string,
 	if a == nil || !ok {
 		return empty, "", errCallConflict
 	}
-	input := H03BoundInput{SchemaVersion: "hub-bound-input/v1", ExecutionBindingSHA256: h03RawHash(p.ExecutionBinding), NodeContractSHA256: h03RawHash(contract), PlanHash: p.Hash, RunID: r.ID, NodeExecutionID: sha(r.ID, p.Key(), node, "iteration:0"), NodePath: node, Attempt: 1, Fields: []H03Field{}, Dependencies: []H03Dependency{}}
+	input := H03BoundInput{SchemaVersion: "hub-bound-input/v1", ExecutionBindingSHA256: h03RawHash(p.ExecutionBinding), NodeContractSHA256: h03RawHash(contract), PlanHash: p.Hash, RunID: r.ID, NodeExecutionID: nodeExecutionOf(r, p, node).operationID(), NodePath: node, Attempt: 1, Fields: []H03Field{}, Dependencies: []H03Dependency{}}
 	deps := map[string]H03Dependency{}
 	for _, binding := range p.ExecutionBinding.InputBindings {
 		if binding.ToNode != node {

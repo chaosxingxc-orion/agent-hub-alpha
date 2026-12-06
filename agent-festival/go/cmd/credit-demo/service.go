@@ -980,6 +980,58 @@ func sha(parts ...string) string {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }
 
+// nodeExecution is the node execution instance o of one node in a run: the
+// four components of adjudication case A (2026-11-30) as this host maps them.
+type nodeExecution struct {
+	taskID        string
+	graphVersion  string
+	nodePath      string
+	iterationPath string
+}
+
+// nodeExecutionOf returns o for one node of the run's current plan. task_id is
+// the run, graph_version the plan key, node_path the step, iteration_path the
+// loop iteration. Every durable identity of a node execution is built here —
+// the adoption operation of a judge node, the remote call, the bound input —
+// so the component values are picked in one place, and the operation id and
+// the ledger's structured form of o derive from the same four values. The
+// graph_version value (the plan revision key, not the plan hash) is the host's
+// existing choice; the platform-side ruling on the component values is still
+// pending.
+func nodeExecutionOf(r *Run, p *Plan, node string) nodeExecution {
+	return nodeExecution{taskID: r.ID, graphVersion: p.Key(), nodePath: node, iterationPath: "iteration:0"}
+}
+
+// operationID is o as the operation id: the digest of its four components.
+func (o nodeExecution) operationID() string {
+	return sha(o.taskID, o.graphVersion, o.nodePath, o.iterationPath)
+}
+
+// logicalExecution is o in the ledger's structured form, a new value per call.
+// The adoption machine keeps the identity it is given, pointer fields
+// included, and stamps it on that operation's later effect events. A value
+// shared between requests would let a later request change the o that an
+// earlier operation's effect events carry. Those events would then differ
+// from its adopted event, and the ledger's attribution check would reject
+// the file on reopen.
+func (o nodeExecution) logicalExecution() *ledger.LogicalExecution {
+	return &ledger.LogicalExecution{TaskID: o.taskID, GraphVersion: o.graphVersion,
+		NodePath: o.nodePath, IterationPath: o.iterationPath}
+}
+
+// adoptionIdentity is the ledger identity of a judgment adoption. The business
+// request id stays per run (the outer dedup); the operation id and the
+// structured o both come from o. The generation e is not set: its semantics
+// are still to be ruled on.
+func adoptionIdentity(r *Run, o nodeExecution) ledger.Identity {
+	return ledger.Identity{
+		BusinessRequestID:  "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID),
+		EvaluationRevision: "er-1",
+		OperationID:        o.operationID(),
+		LogicalExecution:   o.logicalExecution(),
+	}
+}
+
 var effectGrants = []ledger.Grant{{Kind: "tool", Selector: "credit.apply", Actions: []string{"execute"}, Effect: "irreversible"}}
 
 // liveGrants are the approver's grants under the run's scenario package.
@@ -1046,10 +1098,17 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		grants = effectGrants
 	}
 	q, _ := bs.spec["question"].(map[string]any)
-	op := "op-" + r.ID
+	plan := s.st.Plans[r.PlanID][r.PlanVersion-1]
+	o := nodeExecutionOf(r, plan, step)
+	identity := adoptionIdentity(r, o)
+	// A published legacy judgment keeps its original ledger key on retry.
+	// A newly executed node still gets its own structured identity.
+	if legacy := "op-" + r.ID; st.Status == "done" && m.State(o.operationID()) == "" && m.State(legacy) != "" {
+		identity.OperationID, identity.LogicalExecution = legacy, nil
+	}
 	req := &adopt.Request{
 		AdoptionVersion: adoptionVersion,
-		Identity:        ledger.Identity{BusinessRequestID: "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID), EvaluationRevision: "er-1", OperationID: op},
+		Identity:        identity,
 		Versions: ledger.Versions{Evidence: sha(evidence...), Rule: fmt.Sprintf("%v@%v", q["question_id"], q["spec_version"]),
 			Model: s.runModel(r), Readout: "risk-readout-1", Policy: r.PlanHash},
 		PayloadDigest:    digest,
@@ -1074,7 +1133,18 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
 	}
-	r.Decision, r.DecisionOp = decision, op
+	if out.Status == "reused" {
+		prefix := "[step:" + step + "]\n"
+		if st.Status != "done" || st.Output != prefix+judgmentOutput(decision) {
+			s.storageErr = fmt.Errorf("%w: missing or inconsistent stored judgment for %q", errStorage, step)
+			return "", s.storageErr
+		}
+		if err := s.save(); err != nil {
+			return "", err
+		}
+		return strings.TrimPrefix(st.Output, prefix), nil
+	}
+	r.Decision, r.DecisionOp = decision, identity.OperationID
 	r.BusinessReq = req.Identity.BusinessRequestID
 	output := judgmentOutput(decision)
 	// Publish the adopted value and the reusable node result in one snapshot.
