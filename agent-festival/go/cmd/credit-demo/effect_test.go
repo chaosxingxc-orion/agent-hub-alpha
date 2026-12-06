@@ -174,7 +174,7 @@ func TestUnknownCreditDispatchQueriesOriginalWithoutResending(t *testing.T) {
 	}
 	bank := new(lostReceiptBank)
 	for i := 0; i < 2; i++ {
-		line, err := s.effectWithBank(r.ID, job.Token, "submit", bank)
+		line, err := s.effectWithBank(r.ID, job.Token, "submit", bank, time.Second)
 		if err != nil || !strings.Contains(line, "RECEIPT=APPROVED") {
 			t.Fatalf("receipt: %s %v", line, err)
 		}
@@ -194,5 +194,63 @@ func TestUnknownCreditDispatchQueriesOriginalWithoutResending(t *testing.T) {
 	events, err := m.Events()
 	if err != nil || len(events) != 4 || events[2].Outcome.Status != "unresolved" || events[3].Outcome.Status != "completed" {
 		t.Fatalf("events: %+v %v", events, err)
+	}
+}
+
+type pendingCreditBank struct {
+	lostReceiptBank
+	status string
+}
+
+func (b *pendingCreditBank) Query(id string) string {
+	b.queries = append(b.queries, id)
+	return b.status
+}
+
+func TestPendingCreditResumesByQueryAfterRestart(t *testing.T) {
+	for _, pending := range []string{"pending", ""} {
+		t.Run("reported-"+pending, func(t *testing.T) {
+			e := newAR04(t, false)
+			s := e.open()
+			_, r := e.proposeAndApprove(s)
+			job := leaseForRun(t, s, r)
+			publishEvidence(t, s, job)
+			if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "ready")); err != nil {
+				t.Fatal(err)
+			}
+			bank := &pendingCreditBank{status: pending}
+			out, err := s.effectWithBank(r.ID, job.Token, "submit", bank, 0)
+			if httpStatus, code := errorCode(err); out != "" || httpStatus != 409 || code != "RESULT_UNKNOWN" {
+				t.Fatalf("pending acknowledged: %q %v", out, err)
+			}
+			if err := s.Done(r.ID, job.Token, nil, "", "worker saw timeout"); !errors.Is(err, errFenced) {
+				t.Fatalf("old worker could finish: %v", err)
+			}
+			s = e.open()
+			stored := s.st.Runs[r.ID]
+			if stored.Status != "waiting" || stored.Steps["submit"].Status != "waiting" || stored.ReceiptOf != "unknown" || stored.Blocked != nil {
+				t.Fatalf("pending after restart: %+v", stored)
+			}
+			if err := s.ResumeRun(r.ID); err != nil {
+				t.Fatal(err)
+			}
+			job = leaseForRun(t, s, stored)
+			bank.status = "approved"
+			out, err = s.effectWithBank(r.ID, job.Token, "submit", bank, 0)
+			if err != nil || !strings.Contains(out, "RECEIPT=APPROVED") || len(bank.submits) != 1 || len(bank.queries) != 2 {
+				t.Fatalf("resume: %q %v %+v", out, err, bank)
+			}
+			if bank.submits[0] != r.BusinessReq || bank.queries[0] != r.BusinessReq || bank.queries[1] != r.BusinessReq {
+				t.Fatalf("request changed: %+v", bank)
+			}
+			m, err := s.machine(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, err := m.Events()
+			if err != nil || len(events) != 4 || events[2].Outcome.Status != "unresolved" || events[3].Outcome.Status != "completed" {
+				t.Fatalf("events: %+v %v", events, err)
+			}
+		})
 	}
 }

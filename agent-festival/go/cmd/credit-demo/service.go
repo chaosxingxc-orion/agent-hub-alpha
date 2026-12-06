@@ -1170,7 +1170,7 @@ func (s *Service) record(r *Run, op string, extra map[string]any) {
 // request id as idempotency key, and an unknown outcome is queried, never
 // blindly resent.
 func (s *Service) Effect(runID, token, step string) (string, error) {
-	return s.effectWithBank(runID, token, step, s.bank)
+	return s.effectWithBank(runID, token, step, s.bank, 40*time.Second)
 }
 
 type effectBank interface {
@@ -1178,7 +1178,7 @@ type effectBank interface {
 	Query(string) string
 }
 
-func (s *Service) effectWithBank(runID, token, step string, bank effectBank) (string, error) {
+func (s *Service) effectWithBank(runID, token, step string, bank effectBank, queryWindow time.Duration) (string, error) {
 	s.mu.Lock()
 	r, err := s.fence(runID, token)
 	if err != nil {
@@ -1201,6 +1201,18 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank) (st
 	}
 	op, br := r.DecisionOp, r.BusinessReq
 	state := m.State(op)
+	if state == adopt.StateCompleted || state == adopt.StateFailed {
+		status := r.ReceiptOf
+		s.mu.Unlock()
+		if !terminalCreditStatus(status) {
+			return "", errAdoptionRejected
+		}
+		return creditEffectOutput(status, br, level), nil
+	}
+	if state != adopt.StateAdopted && state != adopt.StateDispatched && state != adopt.StateUnresolved {
+		s.mu.Unlock()
+		return "", errAdoptionRejected
+	}
 	if state == adopt.StateAdopted {
 		grants := s.liveGrants(r)
 		out := m.Dispatch(op, grants)
@@ -1255,18 +1267,44 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank) (st
 	} else {
 		s.mu.Unlock()
 	}
-	// Wait for the provider's terminal answer by querying it.
-	deadline := time.Now().Add(40 * time.Second)
-	status := ""
-	for time.Now().Before(deadline) {
+	// The query window limits waiting; only a terminal provider status can
+	// complete the step. Resume uses the original ledger operation and bank key.
+	deadline := time.Now().Add(queryWindow)
+	status := bank.Query(br)
+	for !terminalCreditStatus(status) && time.Now().Before(deadline) {
+		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
 		status = bank.Query(br)
-		if status == "approved" || status == "declined" || status == "cancelled" {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.fence(runID, token); err != nil {
+		return "", err
+	}
+	if r.DecisionOp != op || r.BusinessReq != br {
+		return "", errCallConflict
+	}
+	if m.State(op) == adopt.StateCompleted || m.State(op) == adopt.StateFailed {
+		if !terminalCreditStatus(r.ReceiptOf) {
+			return "", errAdoptionRejected
+		}
+		status = r.ReceiptOf
+	}
+	if !terminalCreditStatus(status) {
+		if m.State(op) == adopt.StateDispatched {
+			if err := s.recordEffectTransition(r, "mark_unresolved", m.MarkUnresolved(op)); err != nil {
+				return "", err
+			}
+		}
+		r.Status, r.Final, r.Token = "waiting", "银行结果待确认，恢复后查询原业务请求", ""
+		r.Receipt, r.ReceiptOf = r.Final, "unknown"
+		if st := r.Steps[step]; st != nil {
+			st.Status, st.Activity = "waiting", r.Final
+		}
+		if err := s.save(); err != nil {
+			return "", err
+		}
+		return "", errBankOutcomeUnknown
+	}
 	switch m.State(op) {
 	case adopt.StateDispatched, adopt.StateUnresolved:
 		switch status {
@@ -1286,7 +1324,15 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank) (st
 	if err := s.save(); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, line), nil
+	return creditEffectOutput(status, br, level), nil
+}
+
+func creditEffectOutput(status, br, level string) string {
+	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, strings.TrimPrefix(level, "grant-"))
+}
+
+func terminalCreditStatus(status string) bool {
+	return status == "approved" || status == "declined" || status == "cancelled"
 }
 
 // Called under the service lock. Only a committed transition can enter replay.
