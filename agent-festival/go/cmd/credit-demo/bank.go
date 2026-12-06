@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"sync"
 	"time"
 )
@@ -11,6 +12,7 @@ import (
 // the business request id: a second submit of the same request returns the
 // existing application instead of creating another one.
 type Provider struct {
+	trace   *log.Logger // optional demo-provider call trace, configured before serving
 	mu      sync.Mutex
 	apps    map[string]*providerApp
 	observe func(requestID, status, eventID string)
@@ -41,6 +43,9 @@ func NewProvider(observe func(requestID, status, eventID string)) *Provider {
 func (p *Provider) Submit(requestID, scenario string) (string, error) {
 	p.mu.Lock()
 	app, exists := p.apps[requestID]
+	if p.trace != nil {
+		p.trace.Printf("credit_bank method=Submit request_id=%q existing=%t", requestID, exists)
+	}
 	if !exists {
 		app = &providerApp{status: "pending", scenario: scenario}
 		p.apps[requestID] = app
@@ -94,10 +99,14 @@ func (p *Provider) scheduleTerminal(requestID string, app *providerApp) {
 func (p *Provider) Query(requestID string) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	status := ""
 	if app, ok := p.apps[requestID]; ok {
-		return app.status
+		status = app.status
 	}
-	return ""
+	if p.trace != nil {
+		p.trace.Printf("credit_bank method=Query request_id=%q status=%q", requestID, status)
+	}
+	return status
 }
 
 // Cancel is a separate request. Only a pending application can be

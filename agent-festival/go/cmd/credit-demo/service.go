@@ -96,6 +96,9 @@ type Run struct {
 	ReplaySteps []map[string]any    `json:"replay_steps,omitempty"`
 	// LeaseRefusals: executors on another model that asked for this run (AR-04 review P2).
 	LeaseRefusals []LeaseRefusal `json:"lease_refusals,omitempty"`
+
+	Confirmations []CreditConfirmationReceipt `json:"credit_confirmations,omitempty"`
+
 	// Blocked says why a blocked run stopped, as a stable code and a short
 	// note built from fixed text and identifiers only (never a raw error).
 	Blocked *BlockReason `json:"blocked,omitempty"`
@@ -693,6 +696,8 @@ type BlockReason struct {
 	// what was done (BLOCKED FLAGGED RESTORED PENDING_REVIEW).
 	Source      string `json:"source,omitempty"`
 	Disposition string `json:"disposition,omitempty"`
+
+	Confirmation *CreditConfirmation `json:"confirmation,omitempty"`
 }
 
 // blockReasonOf is the projected reason of a blocked run. Runs blocked before
@@ -1170,11 +1175,24 @@ func (s *Service) record(r *Run, op string, extra map[string]any) {
 // request id as idempotency key, and an unknown outcome is queried, never
 // blindly resent.
 func (s *Service) Effect(runID, token, step string) (string, error) {
+	return s.effectWithBank(runID, token, step, s.bank, 40*time.Second)
+}
+
+type effectBank interface {
+	Submit(string, string) (string, error)
+	Query(string) string
+}
+
+func (s *Service) effectWithBank(runID, token, step string, bank effectBank, queryWindow time.Duration) (string, error) {
 	s.mu.Lock()
 	r, err := s.fence(runID, token)
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
+	}
+	if !s.creditEffectNode(r, step) {
+		s.mu.Unlock()
+		return "", errAdoptionRejected
 	}
 	if r.Decision == nil {
 		s.mu.Unlock()
@@ -1192,29 +1210,74 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	}
 	op, br := r.DecisionOp, r.BusinessReq
 	state := m.State(op)
+	if state == adopt.StateCompleted || state == adopt.StateFailed {
+		status := r.ReceiptOf
+		s.mu.Unlock()
+		if !terminalCreditStatus(status) {
+			return "", errAdoptionRejected
+		}
+		return creditEffectOutput(status, br, level), nil
+	}
+	if state != adopt.StateAdopted && state != adopt.StateDispatched && state != adopt.StateUnresolved {
+		s.mu.Unlock()
+		return "", errAdoptionRejected
+	}
 	if state == adopt.StateAdopted {
-		out := m.Dispatch(op, s.liveGrants(r))
-		s.record(r, "dispatch", map[string]any{"grants": s.liveGrants(r)})
-		if st := r.Steps[step]; st != nil {
-			st.Activity = "已派发，等银行回执"
+		// A released refusal authorizes only its original command.
+		if n := len(r.Confirmations); n > 0 {
+			b := r.Confirmations[n-1].Binding
+			if r.Binding == nil || b != creditConfirmation(r, step, b.RefusalSeq) {
+				s.mu.Unlock()
+				return "", errCallConflict
+			}
+		}
+		grants := s.liveGrants(r)
+		out := m.Dispatch(op, grants)
+		if out.Failure == adopt.FailureStorage {
+			s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
+			err := s.storageErr
+			s.mu.Unlock()
+			return "", err
+		}
+		if out.Event != nil {
+			s.record(r, "dispatch", map[string]any{"grants": grants})
 		}
 		if out.Status != "dispatched" {
+			failure := errAdoptionRejected
+			if out.Failure == adopt.FailurePolicy {
+				failure = errJudgmentRejected
+				if st := r.Steps[step]; st != nil {
+					st.Status, st.Activity, st.FinishedAt = "blocked", "派发被拒，等待控制面重新确认", ""
+				}
+				var binding *CreditConfirmation
+				if r.Binding != nil && out.Event != nil {
+					b := creditConfirmation(r, step, out.Event.ArbitrationSeq)
+					binding = &b
+				}
+				s.blockRun(r, BlockReason{Confirmation: binding, Code: "POLICY_REJECTED", Cause: "GRANT_REVOKED", Disposition: "BLOCKED",
+					Note: "等待控制面按获准规约重新确认"}, out.Detail)
+			}
 			saveErr := s.save()
 			s.mu.Unlock()
 			if saveErr != nil {
 				return "", saveErr
 			}
-			return "", fmt.Errorf("dispatch %s: %s", out.Status, out.Detail)
+			return "", fmt.Errorf("%w: %s", failure, out.Detail)
+		}
+		if st := r.Steps[step]; st != nil {
+			st.Status, st.Activity, st.FinishedAt = "running", "已派发，等银行回执", ""
 		}
 		saveErr := s.save()
 		s.mu.Unlock()
 		if saveErr != nil {
 			return "", saveErr
 		}
-		if _, err := s.bank.Submit(br, r.Scenario); err != nil {
+		if _, err := bank.Submit(br, r.Scenario); err != nil {
 			s.mu.Lock()
-			m.MarkUnresolved(op)
-			s.record(r, "mark_unresolved", nil)
+			if err := s.recordEffectTransition(r, "mark_unresolved", m.MarkUnresolved(op)); err != nil {
+				s.mu.Unlock()
+				return "", err
+			}
 			r.Receipt = "结果未知：" + err.Error() + "（不重发，改为查询）"
 			r.ReceiptOf = "unknown"
 			saveErr := s.save()
@@ -1226,27 +1289,55 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	} else {
 		s.mu.Unlock()
 	}
-	// Wait for the provider's terminal answer by querying it.
-	deadline := time.Now().Add(40 * time.Second)
-	status := ""
-	for time.Now().Before(deadline) {
-		status = s.bank.Query(br)
-		if status == "approved" || status == "declined" || status == "cancelled" {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
+	// The query window limits waiting; only a terminal provider status can
+	// complete the step. Resume uses the original ledger operation and bank key.
+	deadline := time.Now().Add(queryWindow)
+	status := bank.Query(br)
+	for !terminalCreditStatus(status) && time.Now().Before(deadline) {
+		time.Sleep(min(500*time.Millisecond, time.Until(deadline)))
+		status = bank.Query(br)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.fence(runID, token); err != nil {
+		return "", err
+	}
+	if r.DecisionOp != op || r.BusinessReq != br {
+		return "", errCallConflict
+	}
+	if m.State(op) == adopt.StateCompleted || m.State(op) == adopt.StateFailed {
+		if !terminalCreditStatus(r.ReceiptOf) {
+			return "", errAdoptionRejected
+		}
+		status = r.ReceiptOf
+	}
+	if !terminalCreditStatus(status) {
+		if m.State(op) == adopt.StateDispatched {
+			if err := s.recordEffectTransition(r, "mark_unresolved", m.MarkUnresolved(op)); err != nil {
+				return "", err
+			}
+		}
+		r.Status, r.Final, r.Token = "waiting", "银行结果待确认，恢复后查询原业务请求", ""
+		r.Receipt, r.ReceiptOf = r.Final, "unknown"
+		if st := r.Steps[step]; st != nil {
+			st.Status, st.Activity = "waiting", r.Final
+		}
+		if err := s.save(); err != nil {
+			return "", err
+		}
+		return "", errBankOutcomeUnknown
+	}
 	switch m.State(op) {
 	case adopt.StateDispatched, adopt.StateUnresolved:
 		switch status {
 		case "approved":
-			m.MarkCompleted(op)
-			s.record(r, "mark_completed", nil)
+			if err := s.recordEffectTransition(r, "mark_completed", m.MarkCompleted(op)); err != nil {
+				return "", err
+			}
 		case "declined", "cancelled":
-			m.MarkFailed(op)
-			s.record(r, "mark_failed", nil)
+			if err := s.recordEffectTransition(r, "mark_failed", m.MarkFailed(op)); err != nil {
+				return "", err
+			}
 		}
 	}
 	line := strings.TrimPrefix(level, "grant-")
@@ -1255,7 +1346,28 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	if err := s.save(); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, line), nil
+	return creditEffectOutput(status, br, level), nil
+}
+
+func creditEffectOutput(status, br, level string) string {
+	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, strings.TrimPrefix(level, "grant-"))
+}
+
+func terminalCreditStatus(status string) bool {
+	return status == "approved" || status == "declined" || status == "cancelled"
+}
+
+// Called under the service lock. Only a committed transition can enter replay.
+func (s *Service) recordEffectTransition(r *Run, name string, out adopt.Outcome) error {
+	if out.Failure == adopt.FailureStorage {
+		s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
+		return s.storageErr
+	}
+	if out.Event == nil || out.Status == "rejected" {
+		return fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
+	}
+	s.record(r, name, nil)
+	return nil
 }
 
 // ToolCall serves a member's read-only data tool: the step's contract must
