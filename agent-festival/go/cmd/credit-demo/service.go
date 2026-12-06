@@ -1193,18 +1193,33 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	op, br := r.DecisionOp, r.BusinessReq
 	state := m.State(op)
 	if state == adopt.StateAdopted {
-		out := m.Dispatch(op, s.liveGrants(r))
-		s.record(r, "dispatch", map[string]any{"grants": s.liveGrants(r)})
+		grants := s.liveGrants(r)
+		out := m.Dispatch(op, grants)
+		if out.Failure == adopt.FailureStorage {
+			s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
+			err := s.storageErr
+			s.mu.Unlock()
+			return "", err
+		}
+		if out.Event != nil {
+			s.record(r, "dispatch", map[string]any{"grants": grants})
+		}
 		if out.Status != "dispatched" {
-			if st := r.Steps[step]; st != nil {
-				st.Status, st.Activity, st.FinishedAt = "failed", "派发被拒", now()
+			failure := errAdoptionRejected
+			if out.Failure == adopt.FailurePolicy {
+				failure = errJudgmentRejected
+				if st := r.Steps[step]; st != nil {
+					st.Status, st.Activity, st.FinishedAt = "blocked", "派发被拒，等待控制面重新确认", ""
+				}
+				s.blockRun(r, BlockReason{Code: "POLICY_REJECTED", Cause: "GRANT_REVOKED", Disposition: "BLOCKED",
+					Note: "等待控制面按获准规约重新确认"}, out.Detail)
 			}
 			saveErr := s.save()
 			s.mu.Unlock()
 			if saveErr != nil {
 				return "", saveErr
 			}
-			return "", fmt.Errorf("dispatch %s: %s", out.Status, out.Detail)
+			return "", fmt.Errorf("%w: %s", failure, out.Detail)
 		}
 		if st := r.Steps[step]; st != nil {
 			st.Status, st.Activity, st.FinishedAt = "running", "已派发，等银行回执", ""
