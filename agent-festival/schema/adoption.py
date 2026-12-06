@@ -40,8 +40,12 @@ def main() -> int:
     # D93 count-floor (the Go twin lives in cmd/adopt/main_test.go)
     n_valid = len(list((ex / "valid").glob("*.json")))
     n_invalid = len(list((ex / "invalid").glob("*.json")))
-    if (n_valid, n_invalid) != (2, 5):
-        print(f"[adoption] FAIL corpus count {n_valid}+{n_invalid} != pinned 2+5 (corpus count changed?)")
+    # 3+6 since W5 (G1, 2026-11-29): +adoption-request-logical.json (ACCEPT
+    # pin for the full atomic o tuple, RV-05 acceptance "canonical new
+    # requests pass") and +adoption-version-010.json (REJECT pin for the now
+    # STATED 0.1.0 non-compatibility). Earlier: 2+5 (batch-0 pin).
+    if (n_valid, n_invalid) != (3, 6):
+        print(f"[adoption] FAIL corpus count {n_valid}+{n_invalid} != pinned 3+6 (corpus count changed?)")
         bad += 1
     return 1 if bad else 0
 

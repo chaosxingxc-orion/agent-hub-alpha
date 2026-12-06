@@ -176,7 +176,7 @@ func TestStoredResultCloneCoversAllFields(t *testing.T) {
 	// including a second []string — must fail here until cloneStored is
 	// extended, because a kind-only test would let the most likely addition
 	// (`Notes []string`) pass while still aliasing.
-	cloneHandled := map[string]bool{"Facts": true, "References": true}
+	cloneHandled := map[string]bool{"Facts": true, "References": true, "AttemptIDs": true}
 	typ := reflect.TypeOf(storedResult{})
 	for i := 0; i < typ.NumField(); i++ {
 		f := typ.Field(i)

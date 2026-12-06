@@ -1,0 +1,24 @@
+{
+  "adoption_version": "0.1.0",
+  "identity": {
+    "business_request_id": "br-a010",
+    "operation_id": "op-credit-10"
+  },
+  "versions": {
+    "evidence": "ev-10",
+    "rule": "rule-credit-v3",
+    "model": "kev-9b",
+    "readout": "readout-v2",
+    "policy": "policy-adopt-v1"
+  },
+  "payload_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "grants_at_decision": [
+    {
+      "kind": "data",
+      "selector": "ledger://credit/a010",
+      "actions": ["read"],
+      "effect": "reversible"
+    }
+  ],
+  "_expect": "REJECT: adoption_version 0.1.0 vs const 0.2.0 — the version policy is now STATED in the schema description (W5/RV-05 residual pin): explicit non-compatibility at the document layer; legacy data stays readable through the machine's a1: namespace, never by accepting old documents here"
+}

@@ -44,6 +44,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -243,7 +244,7 @@ func (m *Machine) replayEvent(e *ledger.Event) {
 	// key does not cover evaluation_revision/versions, so same-key retries
 	// legally differ there).
 	if e.Outcome.Status == string(StateAdopted) {
-		st.identity = e.Identity
+		st.identity = copyIdentity(e.Identity)
 		st.versions = e.Versions
 		st.grants = e.GrantsAtDecision
 		st.accountability = e.Accountability
@@ -300,7 +301,7 @@ func (m *Machine) Adopt(req *Request) Outcome {
 			ev := &ledger.Event{
 				EventType:      "adoption",
 				ArbitrationSeq: m.seq + 1,
-				Identity:       req.Identity,
+				Identity:       copyIdentity(req.Identity),
 				Versions:       req.Versions,
 				Accountability: copyAccountability(req.Accountability),
 				Outcome:        ledger.Outcome{Status: "conflict", Detail: detail},
@@ -314,7 +315,7 @@ func (m *Machine) Adopt(req *Request) Outcome {
 		ev := &ledger.Event{
 			EventType:      "adoption",
 			ArbitrationSeq: m.seq + 1,
-			Identity:       req.Identity,
+			Identity:       copyIdentity(req.Identity),
 			Versions:       req.Versions,
 			Idempotency:    &ledger.Idempotency{OperationID: op, PayloadDigest: req.PayloadDigest},
 			Accountability: copyAccountability(req.Accountability),
@@ -330,7 +331,7 @@ func (m *Machine) Adopt(req *Request) Outcome {
 		digest:         req.PayloadDigest,
 		state:          StateAdopted,
 		grants:         copyGrants(req.GrantsAtDecision),
-		identity:       req.Identity,
+		identity:       copyIdentity(req.Identity),
 		versions:       req.Versions,
 		accountability: copyAccountability(req.Accountability),
 		dispatchedSeq:  -1, // R29 M-1: the documented sentinel, actually assigned (pre-dispatch = no dispatch event)
@@ -338,7 +339,7 @@ func (m *Machine) Adopt(req *Request) Outcome {
 	ev := &ledger.Event{
 		EventType:        "adoption",
 		ArbitrationSeq:   m.seq + 1,
-		Identity:         req.Identity,
+		Identity:         copyIdentity(req.Identity),
 		Versions:         req.Versions,
 		Idempotency:      &ledger.Idempotency{OperationID: op, PayloadDigest: req.PayloadDigest},
 		GrantsAtDecision: copyGrants(req.GrantsAtDecision),
@@ -520,7 +521,7 @@ func (m *Machine) commit(st *opState, to State, detail string) Outcome {
 	ev := &ledger.Event{
 		EventType:      "effect",
 		ArbitrationSeq: m.seq + 1,
-		Identity:       st.identity,
+		Identity:       copyIdentity(st.identity),
 		Versions:       st.versions,
 		Idempotency:    &ledger.Idempotency{OperationID: st.identity.OperationID, PayloadDigest: st.digest},
 		// a COPY, not the pin: the event is returned to the caller, and a
@@ -558,7 +559,7 @@ func (m *Machine) refuse(st *opState, detail string) Outcome {
 	ev := &ledger.Event{
 		EventType:      "control",
 		ArbitrationSeq: m.seq + 1,
-		Identity:       st.identity,
+		Identity:       copyIdentity(st.identity),
 		Versions:       st.versions,
 		Accountability: copyAccountability(st.accountability),
 		Outcome:        ledger.Outcome{Status: "rejected", Detail: detail},
@@ -708,6 +709,9 @@ func (m *Machine) checkRequest(req *Request) []string {
 	if errs := requestUTF8Errors(req); len(errs) > 0 {
 		return errs
 	}
+	if errs := requestReservedPrefixErrors(req); len(errs) > 0 {
+		return errs
+	}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return []string{"request marshal failed: " + err.Error()}
@@ -737,6 +741,25 @@ func copyGrants(src []ledger.Grant) []ledger.Grant {
 	return out
 }
 
+// copyIdentity deep-copies the identity's pointer fields. Identity is a
+// value struct, but LogicalExecution and ExecutionGeneration are pointers:
+// storing req.Identity directly would let a caller mutate its request (or a
+// returned Outcome.Event) after adoption and silently re-key the machine's
+// pin. This is the R8 M-2 output/input isolation rule applied to the W5
+// authority tuple.
+func copyIdentity(in ledger.Identity) ledger.Identity {
+	out := in
+	if in.LogicalExecution != nil {
+		cp := *in.LogicalExecution
+		out.LogicalExecution = &cp
+	}
+	if in.ExecutionGeneration != nil {
+		cp := *in.ExecutionGeneration
+		out.ExecutionGeneration = &cp
+	}
+	return out
+}
+
 // copyAccountability deep-copies the accountability triple: the durable
 // form stamps it on every effect event, and a caller mutating its pointer
 // after Adopt would fork later events' audit attribution away from the
@@ -747,6 +770,21 @@ func copyAccountability(src *ledger.Accountability) *ledger.Accountability {
 	}
 	cp := *src
 	return &cp
+}
+
+// requestReservedPrefixErrors refuses operation ids that spell an authority
+// key. o1:/a1: are the store's derived-key namespaces (W5); an attempt handle
+// equal to a key would shadow another row on the query face. Reserving the
+// prefixes makes that collision unrepresentable at the adoption boundary
+// instead of relying on lookup order.
+func requestReservedPrefixErrors(req *Request) []string {
+	op := req.Identity.OperationID
+	for _, p := range []string{OKeyPrefix, LegacyAttemptPrefix} {
+		if strings.HasPrefix(op, p) {
+			return []string{fmt.Sprintf("identity.operation_id %q uses the reserved authority-key prefix %q — operation_id is the attempt handle; o1:/a1: are the store's derived-key namespaces (W5)", op, p)}
+		}
+	}
+	return nil
 }
 
 // requestUTF8Errors names every request string field that is not valid
