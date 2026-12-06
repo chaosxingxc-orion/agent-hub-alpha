@@ -108,6 +108,7 @@ type ar04Env struct {
 	orch string
 	spec string
 	mdl  string
+	svc  *Service // the copy now open on dir; a restart stops it first
 }
 
 func newAR04(t *testing.T, withBus bool) *ar04Env {
@@ -119,18 +120,41 @@ func newAR04(t *testing.T, withBus bool) *ar04Env {
 	return e
 }
 
-// open starts (or restarts) the service on the same data directory.
+// open starts (or restarts) the service on the same data directory. A restart
+// stops the copy opened before it: one data directory has one live instance.
 func (e *ar04Env) open() *Service {
 	e.t.Helper()
+	s, err := e.reopen()
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return s
+}
+
+// reopen does what open does and returns the error instead of failing, so a
+// test can observe a restart that the service refuses. A restart that calls
+// OpenService directly is refused by the instance lock, for another reason
+// than the one under test.
+func (e *ar04Env) reopen() (*Service, error) {
+	e.t.Helper()
+	if e.svc != nil {
+		if err := e.svc.Close(); err != nil {
+			e.t.Fatal(err)
+		}
+	}
 	cfg := Config{DataDir: e.dir, SpecPath: e.spec, Model: e.mdl, LeaseSeconds: 30, OrchestratorURL: e.orch}
 	if e.rdc != "" {
 		cfg.BusRegistryURL, cfg.BusRegistryToken, cfg.BusTenant = e.rdc, "fixture-registry", "fixture"
 	}
 	s, err := OpenService(cfg)
 	if err != nil {
-		e.t.Fatal(err)
+		return nil, err
 	}
-	return s
+	if e.svc == nil {
+		e.t.Cleanup(func() { _ = e.svc.Close() })
+	}
+	e.svc = s
+	return s, nil
 }
 
 func ar04Agents() []PlanAgent {

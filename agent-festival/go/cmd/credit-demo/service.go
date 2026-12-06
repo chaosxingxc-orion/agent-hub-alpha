@@ -135,13 +135,43 @@ type Service struct {
 	lastSaved  []byte
 	storageErr error
 	writeState func(string, any) error
+	// instance is the data directory's lock, held from OpenService until
+	// Close. It is nil for a service built without opening a data directory.
+	instance *instanceLock
 }
 
+// OpenService opens cfg.DataDir for this process alone: the data directory's
+// instance lock is taken before any state is read, and it is released again
+// if opening fails, so a second service on one data directory is refused.
 func OpenService(cfg Config) (*Service, error) {
 	compose.RegisterGraph()
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "runs"), 0o755); err != nil {
 		return nil, err
 	}
+	lock, err := acquireInstanceLock(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	s, err := loadService(cfg)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	s.instance = lock
+	return s, nil
+}
+
+// Close releases the data directory's instance lock. Do not use the service
+// afterwards.
+func (s *Service) Close() error {
+	lock := s.instance
+	s.instance = nil
+	return lock.Close()
+}
+
+// loadService loads the catalog, the judgment spec and state.json and
+// reconciles adoptions. The caller holds the data directory's instance lock,
+// so each read here sees the latest write.
+func loadService(cfg Config) (*Service, error) {
 	if err := loadScenarioDir(cfg.ScenarioDir); err != nil {
 		return nil, err
 	}

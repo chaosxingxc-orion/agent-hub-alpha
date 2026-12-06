@@ -86,6 +86,14 @@ python3 agent-festival/go/cmd/credit-demo/deploy/demo.py --bus stop
 
 后续由 W01/W06 提供公开年报材料、三个角色的业务逻辑、独立参考答案和核验工具，沿本次已接通的 Runtime/Bus 接口替换授信场景配置。
 
+### 一个数据目录只运行一个 Go 服务实例
+
+Go 服务启动时先对数据目录加锁：`/data/instance.lock`，操作系统的排它文件锁。加不上就退出，退出信息写明锁文件。锁在进程存活期间一直持有。进程退出或崩溃时，内核释放它，不留下过期的锁。
+
+- 同一个 `credit-data` 卷上再启动一个 Go 服务会被拒绝，即使它用别的端口。先停止原来的实例。
+- 运维工具若直接改写数据卷，不受这把锁约束。不要在 Go 服务运行时这样做。
+- 这是按 `o` 认领上线之前的过渡措施。之后它保留为兜底。
+
 ## Agent Bus 操作与验收
 
 完整接入模式使用 `--bus`；省略时仍可复现原型。`--bus start core` 启动总线、数据库、Go、Java 和三个 Runtime，完整 `--bus start` 同时启动 WorkSwarm。脚本会等待三个角色完成 RDC 发现。RDC/Gateway/Runtime 均只在 Compose 网络内开放，浏览器入口继续使用 `5192`。
