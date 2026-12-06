@@ -459,18 +459,27 @@ func TestFormalPublishLeavesNoPartialRecordUnderKill(t *testing.T) {
 	t.Logf("seed %d: %d records on disk after 6 kills, all complete", seed, total)
 }
 
+// blockFormalDir puts a symbolic link without a target where the run's record
+// directory should be. A record is then read as absent, and the directory
+// cannot be made: only a write fails. Root is stopped too, so the probes that
+// use it also hold where tests run as root, as in the image build.
+func blockFormalDir(t *testing.T, e *ar04Env, runID string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(e.dir, "runs", runID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "no-such-directory")
+	if err := os.Symlink(target, filepath.Join(e.dir, "runs", runID, "formal")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // F6. When the record cannot be written, the judgment stops with a storage
-// error, and nothing reaches the ledger.
+// error, and nothing reaches the ledger. Reading the record still works in
+// this setup: there is none.
 func TestJudgmentStopsWhenTheRecordCannotBeWritten(t *testing.T) {
 	e, s, r, job, _ := readyRun(t, ar04Agents())
-	// A file where the record's directory should be: the directory cannot be made.
-	if err := os.MkdirAll(filepath.Join(e.dir, "runs", r.ID), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	blocked := filepath.Join(e.dir, "runs", r.ID, "formal")
-	if err := os.WriteFile(blocked, []byte("not a directory"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	blockFormalDir(t, e, r.ID)
 	_, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if !errors.Is(err, errStorage) {
 		t.Fatalf("a record that cannot be written must stop the judgment, got: %v", err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -190,6 +191,39 @@ func TestEffectReentryWithoutARecordReturns(t *testing.T) {
 	restarted := e.open()
 	restarted.effectWait = 20 * time.Millisecond
 	effectReturns(t, restarted, r.ID, job.Token)
+}
+
+// E9. When the receipt record cannot be written, the effect stops with a
+// storage error. The ledger holds the dispatch and nothing after it, and the
+// snapshot holds no receipt. The run stays consistent: once the record
+// directory is back, a restart does not block it.
+func TestEffectStopsWhenTheRecordCannotBeWritten(t *testing.T) {
+	e, s, r, job, op := effectRun(t)
+	dir := s.formalDir(r.ID)
+	if err := os.Rename(dir, dir+"-aside"); err != nil {
+		t.Fatal(err)
+	}
+	blockFormalDir(t, e, r.ID)
+	if _, err := s.Effect(r.ID, job.Token, "judge"); !errors.Is(err, errStorage) {
+		t.Fatalf("a record that cannot be written must stop the effect, got: %v", err)
+	}
+	if events := ledgerEvents(t, s, r.ID); countEvents(events, "dispatched") != 1 ||
+		countEvents(events, "completed")+countEvents(events, "failed") != 0 {
+		t.Fatalf("nothing may reach the ledger behind the record, got %+v", events)
+	}
+	if r.Receipt != "" || r.ReceiptOf != "" {
+		t.Fatalf("no receipt without its record: %q", r.Receipt)
+	}
+	if rec, err := s.readFormal(r.ID, op, kindEffect); err != nil || rec != nil {
+		t.Fatalf("premise: no record was written: %+v %v", rec, err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+"-aside", dir); err != nil {
+		t.Fatal(err)
+	}
+	requireOpen(t, e.open(), r.ID)
 }
 
 // X3. A receipt record for an operation that was never dispatched contradicts
