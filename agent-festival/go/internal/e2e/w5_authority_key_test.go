@@ -435,7 +435,15 @@ func TestUnifiedLogicalRetryReadsOriginalReceiptAcrossRestart(t *testing.T) {
 	if o := h.completeNode("one"); o.Status != "completed" {
 		t.Fatal(o)
 	}
-	for _, host := range []*t2Host{h, h.reopen()} {
+	host := h
+	for replay := 0; replay < 2; replay++ {
+		if replay == 1 {
+			host = newT2Host(t, h.dir)
+			read, err := host.nodeEntry("two", chainGrants())
+			if err != nil || !reflect.DeepEqual(read, one.Result) {
+				t.Fatalf("persisted retry alias: %+v %v", read, err)
+			}
+		}
 		got, err := enter(host, "two", digestHex('a'))
 		if err != nil || got.Branch != "A-retry" || !reflect.DeepEqual(got.Result, one.Result) || cm.calls != 1 {
 			t.Fatalf("retry: %+v %v calls=%d", got, err, cm.calls)
@@ -473,5 +481,24 @@ func TestUnifiedLogicalRetryMissingHalfOnlyReconciles(t *testing.T) {
 				t.Fatalf("one-sided result re-executed: %v, calls=%d", err, cm.calls)
 			}
 		})
+	}
+}
+
+func TestUnifiedMethodRetryReturnsOriginalAfterRegistryIsGone(t *testing.T) {
+	h := newT2Host(t, t.TempDir())
+	method := knowledgeMethod{ID: "history-check", Version: "1.7.3", ServesNode: "history-verification", InputFields: []string{"overdue_months", "business_request_id"}, Valid: true}
+	h.registry.mustPublish(t, method)
+	cm := newCountingModel(nil)
+	enter := func(h *t2Host, id string) (NodeOutcome, error) {
+		return h.nodeEntryExec(id, chainGrants(), "history-verification", map[string]string{"overdue_months": "0", "business_request_id": "br-method"},
+			&firstExecInput{req: requestForT2O(id, "er-1", "ev-1", digestHex('a'), "br-method", w5O("0"))}, Ports{Model: cm})
+	}
+	first, err := enter(h, "first")
+	if err != nil || first.Branch != "B-method" {
+		t.Fatalf("method: %+v %v", first, err)
+	}
+	retry, err := enter(newT2Host(t, h.dir), "another-attempt")
+	if err != nil || retry.Branch != "A-retry" || !reflect.DeepEqual(first.Result, retry.Result) || cm.calls != 0 {
+		t.Fatalf("method retry: %+v %v calls=%d", retry, err, cm.calls)
 	}
 }
