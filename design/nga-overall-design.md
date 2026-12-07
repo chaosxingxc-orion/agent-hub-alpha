@@ -43,14 +43,14 @@ The identifiers below retain their program-level meanings. Concrete implementati
 | P10 | Project 3 manages semantic specifications and gray areas through knowledge engineering; execution follows declared unresolved handling. |
 | P11 | Preserve useful V0 contracts and original source history while correcting invalid assumptions. Original implementation claims do not become NGA evidence. |
 | P12 | Decision chains require audit and executable control replay, including consequential work inside loops and workflows. |
-| P13 | Development/runtime/operations states and user/runtime/management/control planes are integrated by agent evolution; they are not deployment environments or a required service topology. |
+| P13 | One evolving agent is viewed through four responsibility planes: development, runtime (including collaboration), management and operations. The three lifecycle states are development, runtime and operations. User interactions and control authority span the planes. |
 | P14 | Reuse existing components first; necessary custom work remains modular and pluggable through qualified contracts. |
 
 ## 4. Organizational and authority boundaries
 
 **Agent evolution** connects business outcomes and reviewed cases to candidate changes, independent evaluation, authorized activation and subsequent observations. Improvement can affect semantics, evidence, models, prompts, workflows, primitives, integrations or interaction behavior. Immediate task recovery and reusable release improvement are separate paths.
 
-The four planes distinguish intent/interaction, maintained artifacts, execution and effective control. Management owns definition and publication proposals; control admits scoped activation and consequential transitions; runtime supplies actual observations and performs admitted work; user views report that same state. They can coexist in one application.
+Development authors and evaluates candidates. Management governs applicable rules, releases and permissions. Runtime schedules admitted work and coordinates agents. Operations inspects evidence, requests recovery and turns observed outcomes into cases. Users interact across these responsibilities. The control module verifies current authority and records the decision before activation, dispatch or recovery.
 
 NGA integrates with business capability APIs. Existing IT systems own their domain data, internal constraints and transaction outcomes. Jev may answer an explicitly delegated semantic question; it does not replicate hidden banking rules. Cancellation, retry and compensation depend on the actual provider contract.
 
