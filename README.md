@@ -4,7 +4,17 @@
 
 [GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
 
-**项目阶段：架构研讨、契约定义与参考组件验证。** 已有代码能够支持部分机制研究，完整 Java SDK、openJiuwen 集成、企业工作台和生产运行闭环仍需实现与验收。本文介绍项目定位和共同原则；具体机制读 [07 主提案](achitecture%20design/07-nga-architecture-proposal.md)，实际完成程度读 [当前验收状态](achitecture%20design/08-r1-r6-acceptance-and-open-items.md)。
+## 锁定架构与 AI 阅读入口
+
+**当前发布版为 `v0.1.0`，锁定提交为 `5ca18264`。** 客户验证覆盖 #30 的集成基线。WorkSwarm 生成和展示候选图，Go 服务校验批准并保存正式产物，Java Graph 独占获准图的执行推进权，专业 Agent 经 Agent Bus 协作。#74 的账本身份比较修复另有工程回归。真实 Jev 模型、完整 Java SDK 和普通年报 D2 验收仍有各自的交付边界。[发布记录](https://github.com/chaosxingxc-orion/agent-hub-alpha/releases/tag/v0.1.0)
+
+| 要回答的问题 | 首先读取 |
+| --- | --- |
+| 这个版本实际发布了什么，哪些保证有证据？ | [v0.1.0 发布架构](docs/architecture/v0.1.0/released.md)，按标签提交核对组件、接口、控制权及验收范围。 |
+| 各组件应该怎样设计和交接？ | [细粒度架构设计 · 07](achitecture%20design/07-nga-architecture-proposal.md)，按职责、身份、接口、持久化、恢复和验收契约查阅。 |
+| 哪些改动已进入主线，下一版还要验证什么？ | [v0.1.0 之后的规划架构](docs/architecture/v0.1.0/next.md)，分项记录已合入、候选及待裁定事项。 |
+
+协作者或 AI 判断发布能力时，以发布架构指定的标签、提交和证据为准。读取下一版规划时，同时核对其 `reviewed_main` 和条目状态。每次锁版按[架构归档约定](docs/architecture/README.md)新增一对文件，再更新此表。
 
 ## 1. 我们要解决什么问题
 
@@ -150,13 +160,13 @@ flowchart LR
 
 仓库已有的 Go `agent-festival/` 用于契约、状态机和宿主机制研究；Java consumer spike 用于跨语言消费验证。它们提供可复用资产与实验依据，各自的通过结果不自动等于 Java/openJiuwen 集成通过。存储、调度、消息、知识组织和模型服务等具体选型仍按兼容性与证据确定。
 
-Issue #16 的部署集成分支提供 [W02 原型构建与启动入口](agent-festival/go/cmd/credit-demo/deploy/README.md)：固定源码构建 WorkSwarm、Go 控制服务与 Java 执行器。当前为授信模拟场景的部署基线，年报场景、真实 Agent Bus 接入及完整验收仍待完成。
+Issue #16 的部署集成分支提供 [W02 原型构建与启动入口](agent-festival/go/cmd/credit-demo/deploy/README.md)：固定源码构建 WorkSwarm、Go 控制服务与 Java 执行器。v0.1.0 已在授信模拟场景接入真实 Agent Bus。普通年报 D2 的接收材料见[下一版规划](docs/architecture/v0.1.0/next.md)。
 
-## 7. 当前实现、证据与下一步
+## 7. 早期参考组件的验收记录（2026-11-08）
 
 **截至 2026-11-08，本仓已接收原 NGA MR #4（包含 MR #2）的参考成果。** 来源提交、保留的组件承诺和系统开放项见[验收状态表](achitecture%20design/08-r1-r6-acceptance-and-open-items.md)。
 
-| 层次 | 当前状态 |
+| 层次 | 该次审查记录 |
 | --- | --- |
 | 架构 | V0 输入、主提案、R1—R6 反馈与验收边界已入库；部分机制仍待共同定稿 |
 | 参考实现 | 有 schema、Go 组件/研究宿主、Java consumer spike 及复现材料 |
@@ -164,7 +174,7 @@ Issue #16 的部署集成分支提供 [W02 原型构建与启动入口](agent-fe
 | 系统未闭合 | R/K 统一入口、当前有效修订保护、基于生效事实的投影、拒绝持久审计、真实采纳路径中的检查等仍开放 |
 | 尚不具备的验收结论 | 真实 Jev 模型能力、完整 Java/openJiuwen 集成、企业生产可用性与可靠性 |
 
-下一步优先做实两种快路径的统一入口，再完成生效条件、检查记录、结果投影和审计恢复的连接。每项交付同时提供：接口、调用方/环境假设、保证、固定版本证据及未覆盖范围。
+该次审查提出优先做实两种快路径的统一入口，并连接生效条件、检查记录、结果投影和审计恢复。后续进展见页首版本入口。每项交付同时提供：接口、调用方/环境假设、保证、固定版本证据及未覆盖范围。
 
 **组件可分批接收，系统保证必须通过组合验收。** 正常测试通过、反例关闭、变异能被发现和恢复路径可用，分别支持不同结论。合并代码不自动把开放项标为完成。
 
@@ -172,7 +182,7 @@ Issue #16 的部署集成分支提供 [W02 原型构建与启动入口](agent-fe
 
 | 你的任务 | 建议阅读顺序 |
 | --- | --- |
-| 理解项目和参与架构讨论 | 本 README → [07 主提案](achitecture%20design/07-nga-architecture-proposal.md) → [当前状态](achitecture%20design/08-r1-r6-acceptance-and-open-items.md) |
+| 理解项目和参与架构讨论 | 本 README → [锁版架构](docs/architecture/v0.1.0/released.md) → [07 主提案](achitecture%20design/07-nga-architecture-proposal.md) → [下一版规划](docs/architecture/v0.1.0/next.md) |
 | 复核参考代码和实验 | [组件入口](agent-festival/README.md) → [schema 说明](agent-festival/schema/README.md) → [独立诊断](agent-festival/review/2026-11-08/README.md) |
 | 提出工程改进 | 先定位开放契约和现有 openJiuwen 能力，给出范围、接口、假设、复用方案与验收方法 |
 | 参与模型研究 | 到 [NGA](https://github.com/chaosxingxc-orion/nga)，按其独立实验协议与证据要求开展 |
@@ -185,8 +195,9 @@ Issue #16 的部署集成分支提供 [W02 原型构建与启动入口](agent-fe
 
 | 路径 | 用途 |
 | --- | --- |
+| `docs/architecture/<tag>/` | 每次锁版的发布架构及由该版本出发的下一版规划 |
 | `achitecture design/07-nga-architecture-proposal.md` | 当前主架构与最小实现提案 |
-| `achitecture design/08-r1-r6-acceptance-and-open-items.md` | 当前接收范围、验证证据与开放项 |
+| `achitecture design/08-r1-r6-acceptance-and-open-items.md` | R1—R6 在该次固定审查基线的接收证据与开放项 |
 | `achitecture design/05-*`、`06-*` | 专家 V0 原文，保留为演进依据 |
 | `design/` | 整体研究计划与项目关系 |
 | `agent-festival/` | 参考组件、schema、示例与实验 |
