@@ -85,7 +85,7 @@ func TestEffectRecordAndLedgerCompleteOnRestart(t *testing.T) {
 // refusal both are. An answer that has not come is not.
 func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 	t.Run("declined", func(t *testing.T) {
-		_, s, r, job, op := effectRun(t)
+		e, s, r, job, op := effectRun(t)
 		s.mu.Lock()
 		s.st.Runs[r.ID].Scenario = "decline"
 		s.mu.Unlock()
@@ -100,9 +100,10 @@ func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 		if events := ledgerEvents(t, s, r.ID); countEvents(events, "failed") != 1 {
 			t.Fatalf("the refusal must fail the operation once, got %+v", events)
 		}
+		requireOpen(t, e.open(), r.ID)
 	})
 	t.Run("no answer yet", func(t *testing.T) {
-		_, s, r, job, op := effectRun(t)
+		e, s, r, job, op := effectRun(t)
 		s.bank.TerminalDelay = time.Hour
 		s.effectWait = 20 * time.Millisecond
 		out, err := s.Effect(r.ID, job.Token, "judge")
@@ -115,6 +116,7 @@ func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 		if events := ledgerEvents(t, s, r.ID); countEvents(events, "completed")+countEvents(events, "failed") != 0 {
 			t.Fatalf("the operation must stay in flight, got %+v", events)
 		}
+		requireOpen(t, e.open(), r.ID)
 	})
 }
 
@@ -188,7 +190,7 @@ func awaitDispatchedLedger(t *testing.T, e *ar04Env, runID string) []byte {
 // terminal answer and so no record, must return. The operation is only
 // queried again.
 func TestEffectReentryInFlightReturns(t *testing.T) {
-	_, s, r, job, op := effectRun(t)
+	e, s, r, job, op := effectRun(t)
 	s.bank.TerminalDelay = time.Hour
 	s.effectWait = 20 * time.Millisecond
 	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
@@ -200,6 +202,7 @@ func TestEffectReentryInFlightReturns(t *testing.T) {
 	if out := effectReturns(t, s, r.ID, job.Token); strings.HasPrefix(out, "RECEIPT=APPROVED") {
 		t.Fatalf("an operation still in flight has no receipt: %q", out)
 	}
+	requireOpen(t, e.open(), r.ID)
 }
 
 // E7. A run from before records existed can hold a completed effect and no

@@ -103,7 +103,7 @@ func TestJudgmentRecordPrecedesTheLedgerWrite(t *testing.T) {
 // R1. The same material delivered again returns the same output. The record
 // is not written again. The ledger keeps recording the delivery as history.
 func TestJudgmentRedeliveryKeepsTheRecord(t *testing.T) {
-	_, s, r, job, op := readyRun(t, ar04Agents())
+	e, s, r, job, op := readyRun(t, ar04Agents())
 	first, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -121,12 +121,13 @@ func TestJudgmentRedeliveryKeepsTheRecord(t *testing.T) {
 	if countEvents(events, "adopted") != 1 || countEvents(events, "reused") != 1 {
 		t.Fatalf("the ledger must hold one adoption and one reuse, got %+v", events)
 	}
+	requireOpen(t, e.open(), r.ID)
 }
 
 // R2. Other material for the same o conflicts, as before the record existed.
 // Neither the record nor the node's result changes.
 func TestJudgmentOtherMaterialKeepsTheRecord(t *testing.T) {
-	_, s, r, job, op := readyRun(t, ar04Agents())
+	e, s, r, job, op := readyRun(t, ar04Agents())
 	first, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +144,7 @@ func TestJudgmentOtherMaterialKeepsTheRecord(t *testing.T) {
 	if st := r.Steps["judge"]; st.Output != "[step:judge]\n"+first {
 		t.Fatalf("the conflicting delivery touched the node's result: %q", st.Output)
 	}
+	requireOpen(t, e.open(), r.ID)
 }
 
 // R3. A record that cannot be read is not taken for an absent one: the
