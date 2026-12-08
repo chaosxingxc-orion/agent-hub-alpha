@@ -411,6 +411,30 @@ func effectReplyOf(t *testing.T, replies <-chan effectReply) effectReply {
 	}
 }
 
+// effectStepsName requires that the run's replay holds each named step, and
+// that the step names op. A step that is missing fails the test: a check over
+// absent steps would check nothing.
+func effectStepsName(t *testing.T, r *Run, op string, steps ...string) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, st := range r.ReplaySteps {
+		for _, name := range steps {
+			if st["op"] == name {
+				seen[name] = true
+				if st["op_id"] != op {
+					t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
+						name, op, st["op_id"], r.ReplaySteps)
+				}
+			}
+		}
+	}
+	for _, name := range steps {
+		if !seen[name] {
+			t.Fatalf("premise: the run's replay holds the step %q, steps: %v", name, r.ReplaySteps)
+		}
+	}
+}
+
 // E12. The replay steps of an effect name the effect's own operation, not the
 // run's current decision. The sequence is that of E10. The ledger files the
 // dispatch and the completion under the first judge's operation. A restart
@@ -433,8 +457,7 @@ func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
 		t.Fatal(err)
 	}
-	got := effectReplyOf(t, replies)
-	if got.err != nil {
+	if got := effectReplyOf(t, replies); got.err != nil {
 		t.Fatal(got.err)
 	}
 	before, _, ok := s.RunByID(r.ID)
@@ -444,24 +467,8 @@ func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
 	if before.DecisionOp == op {
 		t.Fatal("premise: the run's decision has moved to the second judge")
 	}
-	for _, st := range before.ReplaySteps {
-		if st["op"] == "dispatch" || st["op"] == "mark_completed" {
-			if st["op_id"] != op {
-				t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
-					st["op"], op, st["op_id"], before.ReplaySteps)
-			}
-		}
-	}
-	opened := e.open()
-	after := requireOpen(t, opened, r.ID)
-	for _, st := range after.ReplaySteps {
-		if st["op"] == "dispatch" || st["op"] == "mark_completed" {
-			if st["op_id"] != op {
-				t.Fatalf("after the restart the replay step %q names %v, not the effect's operation %s",
-					st["op"], st["op_id"], op)
-			}
-		}
-	}
+	effectStepsName(t, before, op, "dispatch", "mark_completed")
+	effectStepsName(t, requireOpen(t, e.open(), r.ID), op, "dispatch", "mark_completed")
 }
 
 // E13. The same for the unresolved outcome. The bank's submit call times out,
@@ -487,8 +494,7 @@ func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
 		t.Fatal(err)
 	}
-	got := effectReplyOf(t, replies)
-	if got.err != nil {
+	if got := effectReplyOf(t, replies); got.err != nil {
 		t.Fatal(got.err)
 	}
 	before, _, ok := s.RunByID(r.ID)
@@ -498,20 +504,20 @@ func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
 	if before.DecisionOp == op {
 		t.Fatal("premise: the run's decision has moved to the second judge")
 	}
-	seen := map[string]bool{}
-	for _, st := range before.ReplaySteps {
-		switch st["op"] {
-		case "mark_unresolved", "mark_completed":
-			seen[st["op"].(string)] = true
-			if st["op_id"] != op {
-				t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
-					st["op"], op, st["op_id"], before.ReplaySteps)
-			}
+	lastAdopt, unresolved := -1, -1
+	for i, st := range before.ReplaySteps {
+		if st["op"] == "adopt" {
+			lastAdopt = i
+		}
+		if st["op"] == "mark_unresolved" {
+			unresolved = i
 		}
 	}
-	if !seen["mark_unresolved"] || !seen["mark_completed"] {
-		t.Fatalf("premise: the ledger path holds an unresolved outcome and a completion, steps: %v", before.ReplaySteps)
+	if lastAdopt < 0 || unresolved < lastAdopt {
+		t.Fatalf("premise: the second judge is adopted before the unresolved outcome is recorded, steps: %v",
+			before.ReplaySteps)
 	}
+	effectStepsName(t, before, op, "mark_unresolved", "mark_completed")
 	requireOpen(t, e.open(), r.ID)
 }
 
