@@ -16,7 +16,12 @@
 
 协作者或 AI 判断发布能力时，以发布架构指定的标签、提交和证据为准。读取下一版规划时，同时核对其 `reviewed_main` 和条目状态。每次锁版按[架构归档约定](docs/architecture/README.md)新增一对文件，再更新此表。
 
-**关联工程**　项目维护 [openJiuwen agent-solution 的 GitCode fork](https://gitcode.com/xingchao_ml/agent-solution)。接入节点时，参阅[任务、节点调用、服务实例状态与 Agent Ops 的复用边界](docs/architecture/node-states-and-agent-ops.md)。
+### 项目维护的上游 fork
+
+| 工程 | 项目入口与集成基线 |
+| --- | --- |
+| WorkSwarm（上游仓名 `jiuwenswarm`） | [GitHub 稳定基线](https://github.com/chaosxingxc-orion/jiuwenswarm/tree/agent-hub-alpha-v0.1.0) · [GitCode 稳定基线](https://gitcode.com/xingchao_ml/jiuwenswarm/tree/agent-hub-alpha-v0.1.0)。两端标签指向 Hub v0.1.0 已使用的 `1142e5fb`。[构建锁文件](agent-festival/go/cmd/credit-demo/deploy/sources.lock.json) |
+| Agent Solution（含 Agent Ops 与 RDC） | [GitCode fork](https://gitcode.com/xingchao_ml/agent-solution) · [节点状态接入设计](docs/architecture/node-states-and-agent-ops.md) · [GitHub 联验单](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/85) · [GitCode 联验单](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/34) |
 
 ## 1. 我们要解决什么问题
 
