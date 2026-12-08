@@ -11,11 +11,14 @@ import (
 // conflict, a storage failure and a rejected judgment all need different
 // handling, and several of them share 409.
 var errJudgmentRejected = errors.New("POLICY_REJECTED")
+var errBankOutcomeUnknown = errors.New("bank result pending; query the original business request")
 var errAdoptionRejected = errors.New("CONTROL_REJECTED")
 
 // errorCode maps an error to its HTTP status and protocol code.
 func errorCode(err error) (int, string) {
 	switch {
+	case errors.Is(err, errBankOutcomeUnknown):
+		return http.StatusConflict, "RESULT_UNKNOWN"
 	case errors.Is(err, errStorage):
 		return http.StatusServiceUnavailable, "STORAGE_UNAVAILABLE" // persistent outcome may be partial/uncertain; repair and reconcile before retry
 	case errors.Is(err, errFenced):
