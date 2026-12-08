@@ -8,13 +8,20 @@ import (
 	"testing"
 )
 
-// recordCrashRoundTrip submits an answer to the judge node and then stands in
-// for a crash between the record and the ledger write: the ledger and the
-// snapshot go back to what they held, the record stays. It restarts through
+// judgmentCall is one call of a run's judge node: the run, the executor's
+// token and the answer the call submits.
+type judgmentCall struct {
+	runID, token, answer string
+}
+
+// recordCrashRoundTrip submits the call's answer to the judge node and then
+// stands in for a crash between the record and the ledger write: the ledger and
+// the snapshot go back to what they held, the record stays. It restarts through
 // reopen and checks that the judgment comes back from the record, whole, and
 // that the same answer delivered again is served.
-func recordCrashRoundTrip(t *testing.T, s *Service, runID, token, answer string, reopen func() (*Service, error)) {
+func recordCrashRoundTrip(t *testing.T, s *Service, call judgmentCall, reopen func() (*Service, error)) {
 	t.Helper()
+	runID, token, answer := call.runID, call.token, call.answer
 	r := s.st.Runs[runID]
 	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
 	before := captureDisk(t, &ar04Env{t: t, dir: s.cfg.DataDir}, runID)
@@ -65,7 +72,7 @@ func submittedDecision(t *testing.T, answer, caseID string) map[string]any {
 // backslashes, line breaks, a missing rationale, a number, unknown fields,
 // and a long text.
 func TestJudgmentRecordKeepsDifficultContent(t *testing.T) {
-	long := strings.Repeat("申请人近六个月无逾期记录；", 900)
+	long := strings.Repeat("申请人近六个月无逾期记录；", longRationaleRepeats)
 	answers := []string{
 		`{"level":"deny","evidence_steps":["related"],"rationale":"引号\" 反斜杠\\ 换行\n 表情😀 <tag> & %d %s {x}"}`,
 		`{"level":"deny","evidence_steps":["related"],"rationale":null}`,
@@ -76,9 +83,9 @@ func TestJudgmentRecordKeepsDifficultContent(t *testing.T) {
 		`{"level":"grant-50000","evidence_steps":["related"],"rationale":"` + long + `"}`,
 	}
 	for _, answer := range answers {
-		e, s, r, job, _ := readyRun(t, ar04Agents())
-		recordCrashRoundTrip(t, s, r.ID, job.Token, answer, e.reopen)
-		if !completedFromRecord(t, e) {
+		f := readyRun(t, ar04Agents())
+		recordCrashRoundTrip(t, f.svc, judgmentCall{runID: f.run.ID, token: f.job.Token, answer: answer}, f.env.reopen)
+		if !completedFromRecord(t, f.env) {
 			t.Fatal("the completion left no disposition")
 		}
 	}
@@ -136,5 +143,5 @@ func TestRealModelJudgmentRecordSurvivesCrash(t *testing.T) {
 		t.Cleanup(func() { _ = again.Close() })
 		return again, nil
 	}
-	recordCrashRoundTrip(t, s, job.RunID, job.Token, answer, reopen)
+	recordCrashRoundTrip(t, s, judgmentCall{runID: job.RunID, token: job.Token, answer: answer}, reopen)
 }

@@ -12,14 +12,14 @@ import (
 
 // effectRun is readyRun with a bank that answers at once and an adopted
 // judgment that allows the credit application.
-func effectRun(t *testing.T) (*ar04Env, *Service, *Run, *Job, string) {
+func effectRun(t *testing.T) runFixture {
 	t.Helper()
-	e, s, r, job, op := readyRun(t, ar04Agents())
-	fastBank(s)
-	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
+	f := readyRun(t, ar04Agents())
+	fastBank(f.svc)
+	if _, err := f.svc.Judgment(f.run.ID, f.job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
-	return e, s, r, job, op
+	return f
 }
 
 // E1. The receipt record is the effect's one commit. With the record on disk,
@@ -28,7 +28,8 @@ func effectRun(t *testing.T) (*ar04Env, *Service, *Run, *Job, string) {
 // then served again from the record although the restarted process has no
 // record of the application at the bank.
 func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	out, err := s.Effect(r.ID, job.Token, "judge")
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
 		t.Fatalf("the receipt was not completed from the record: %q", got.Receipt)
 	}
 	events := ledgerEvents(t, restarted, r.ID)
-	if len(events) != 3 || countEvents(events, "completed") != 1 {
+	if len(events) != eventsAfterEffectCompletion || countEvents(events, "completed") != 1 {
 		t.Fatalf("the ledger must hold exactly one re-issued completion, got %+v", events)
 	}
 	if !bytes.Equal(record, readDisk(t, restarted.formalPath(r.ID, op, kindEffect))) {
@@ -54,7 +55,7 @@ func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
 	}
 	start := time.Now()
 	again, err := restarted.Effect(r.ID, job.Token, "judge")
-	if err != nil || again != out || time.Since(start) > 2*time.Second {
+	if err != nil || again != out || time.Since(start) > servedAgainWithin {
 		t.Fatalf("the effect must be served again from the record: %q %v, in %s", again, err, time.Since(start))
 	}
 }
@@ -63,7 +64,8 @@ func TestEffectRecordAloneCompletesOnRestart(t *testing.T) {
 // still at the dispatch step, a restart restores the receipt from the record.
 // The ledger is not written.
 func TestEffectRecordAndLedgerCompleteOnRestart(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +87,8 @@ func TestEffectRecordAndLedgerCompleteOnRestart(t *testing.T) {
 // refusal both are. An answer that has not come is not.
 func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 	t.Run("declined", func(t *testing.T) {
-		e, s, r, job, op := effectRun(t)
+		f := effectRun(t)
+		e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 		s.mu.Lock()
 		s.st.Runs[r.ID].Scenario = "decline"
 		s.mu.Unlock()
@@ -103,9 +106,10 @@ func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 		requireOpen(t, e.open(), r.ID)
 	})
 	t.Run("no answer yet", func(t *testing.T) {
-		e, s, r, job, op := effectRun(t)
+		f := effectRun(t)
+		e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 		s.bank.TerminalDelay = time.Hour
-		s.effectWait = 20 * time.Millisecond
+		s.effectWait = shortEffectWait
 		out, err := s.Effect(r.ID, job.Token, "judge")
 		if err != nil || strings.HasPrefix(out, "RECEIPT=APPROVED") || strings.HasPrefix(out, "RECEIPT=DECLINED") {
 			t.Fatalf("without a terminal answer the receipt must say so: %q %v", out, err)
@@ -123,7 +127,8 @@ func TestEffectRecordsOnlyTerminalAnswers(t *testing.T) {
 // E4. After a restart the bank is empty. The effect is still served again
 // from the record, at once and unchanged.
 func TestEffectRedeliveryServesTheRecord(t *testing.T) {
-	e, s, r, job, _ := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, _ := f.env, f.svc, f.run, f.job, f.op
 	out, err := s.Effect(r.ID, job.Token, "judge")
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +137,7 @@ func TestEffectRedeliveryServesTheRecord(t *testing.T) {
 	restarted.effectWait = 200 * time.Millisecond // a query of the empty bank must not hold the probe
 	start := time.Now()
 	again, err := restarted.Effect(r.ID, job.Token, "judge")
-	if err != nil || again != out || time.Since(start) > 2*time.Second {
+	if err != nil || again != out || time.Since(start) > servedAgainWithin {
 		t.Fatalf("the effect must be served from the record after a restart: %q %v, in %s", again, err, time.Since(start))
 	}
 }
@@ -148,7 +153,7 @@ func callEffect(s *Service, runID, token, node string) <-chan effectReply {
 	done := make(chan effectReply, 1)
 	go func() {
 		out, err := s.Effect(runID, token, node)
-		done <- effectReply{out, err}
+		done <- effectReply{out: out, err: err}
 	}()
 	return done
 }
@@ -163,7 +168,7 @@ func effectReturns(t *testing.T, s *Service, runID, token string) string {
 			t.Fatalf("the effect called again failed: %v", r.err)
 		}
 		return r.out
-	case <-time.After(5 * time.Second):
+	case <-time.After(probeTimeout):
 		t.Fatal("the effect called again did not return: it is blocked on the service's mutex")
 	}
 	return ""
@@ -175,12 +180,12 @@ func effectReturns(t *testing.T, s *Service, runID, token string) string {
 // it waits for the bank.
 func awaitDispatchedLedger(t *testing.T, e *ar04Env, runID string) []byte {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(probeTimeout)
 	for time.Now().Before(deadline) {
 		if raw, ok := readDiskMaybe(e.ledgerPath(runID)); ok && bytes.Contains(raw, []byte(`"status":"dispatched"`)) {
 			return raw
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(pollEvery)
 	}
 	t.Fatal("the dispatch did not reach the ledger in time")
 	return nil
@@ -190,9 +195,10 @@ func awaitDispatchedLedger(t *testing.T, e *ar04Env, runID string) []byte {
 // terminal answer and so no record, must return. The operation is only
 // queried again.
 func TestEffectReentryInFlightReturns(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	s.bank.TerminalDelay = time.Hour
-	s.effectWait = 20 * time.Millisecond
+	s.effectWait = shortEffectWait
 	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +214,8 @@ func TestEffectReentryInFlightReturns(t *testing.T) {
 // E7. A run from before records existed can hold a completed effect and no
 // record. An effect called again on it must return, as it did before.
 func TestEffectReentryWithoutARecordReturns(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +223,7 @@ func TestEffectReentryWithoutARecordReturns(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := e.open()
-	restarted.effectWait = 20 * time.Millisecond
+	restarted.effectWait = shortEffectWait
 	effectReturns(t, restarted, r.ID, job.Token)
 }
 
@@ -232,7 +239,7 @@ func breakLedgerDuringDispatch(t *testing.T, e *ar04Env, s *Service, runID strin
 	if err := os.Remove(e.ledgerPath(runID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(e.ledgerPath(runID), 0o755); err != nil {
+	if err := os.Mkdir(e.ledgerPath(runID), testDirMode); err != nil {
 		t.Fatal(err)
 	}
 	return ledger
@@ -263,14 +270,15 @@ func requireStoppedBeforeSnapshot(t *testing.T, s *Service, r *Run, op string, g
 // receipt. After a restart the ledger and the snapshot are completed from the
 // record, and the effect is served again.
 func TestEffectLedgerFailureBehindTheRecordStopsBeforeTheSnapshot(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
-	s.bank.TerminalDelay = 300 * time.Millisecond
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
+	s.bank.TerminalDelay = delayedBankAnswer
 	replies := callEffect(s, r.ID, job.Token, "judge")
 	ledger := breakLedgerDuringDispatch(t, e, s, r.ID)
 	var got effectReply
 	select {
 	case got = <-replies:
-	case <-time.After(5 * time.Second):
+	case <-time.After(probeTimeout):
 		t.Fatal("the effect did not return")
 	}
 	requireStoppedBeforeSnapshot(t, s, r, op, got)
@@ -283,7 +291,8 @@ func TestEffectLedgerFailureBehindTheRecordStopsBeforeTheSnapshot(t *testing.T) 
 	if open := requireOpen(t, restarted, r.ID); !strings.Contains(open.Receipt, "银行回执：approved") {
 		t.Fatalf("the receipt was not completed from the record: %q", open.Receipt)
 	}
-	if events := ledgerEvents(t, restarted, r.ID); len(events) != 3 || countEvents(events, "completed") != 1 {
+	if events := ledgerEvents(t, restarted, r.ID); len(events) != eventsAfterEffectCompletion ||
+		countEvents(events, "completed") != 1 {
 		t.Fatalf("the ledger must hold exactly one re-issued completion, got %+v", events)
 	}
 	if !completedFromRecord(t, e) {
@@ -297,7 +306,8 @@ func TestEffectLedgerFailureBehindTheRecordStopsBeforeTheSnapshot(t *testing.T) 
 // snapshot holds no receipt. The run stays consistent: once the record
 // directory is back, a restart does not block it.
 func TestEffectStopsWhenTheRecordCannotBeWritten(t *testing.T) {
-	e, s, r, job, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	dir := s.formalDir(r.ID)
 	if err := os.Rename(dir, dir+"-aside"); err != nil {
 		t.Fatal(err)
@@ -340,7 +350,7 @@ func TestEffectRecordCarriesTheDigestOfItsOwnAdoption(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
-	s.bank.TerminalDelay = 1500 * time.Millisecond
+	s.bank.TerminalDelay = lateBankAnswer
 	replies := callEffect(s, r.ID, job.Token, "submit")
 	awaitDispatchedLedger(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
@@ -352,7 +362,7 @@ func TestEffectRecordCarriesTheDigestOfItsOwnAdoption(t *testing.T) {
 	var got effectReply
 	select {
 	case got = <-replies:
-	case <-time.After(5 * time.Second):
+	case <-time.After(probeTimeout):
 		t.Fatal("the effect did not return")
 	}
 	if got.err != nil {
@@ -386,6 +396,8 @@ func adoptionDigests(t *testing.T, s *Service, runID, op string) (adopted, compl
 			adopted = ev.Idempotency.PayloadDigest
 		case "completed":
 			completed = ev.Idempotency.PayloadDigest
+		default:
+			// An outcome of another kind does not carry the decision's digest.
 		}
 	}
 	return adopted, completed
@@ -405,7 +417,7 @@ func effectReplyOf(t *testing.T, replies <-chan effectReply) effectReply {
 	select {
 	case r := <-replies:
 		return r
-	case <-time.After(5 * time.Second):
+	case <-time.After(probeTimeout):
 		t.Fatal("the effect did not return")
 		return effectReply{}
 	}
@@ -421,10 +433,10 @@ func effectStepsName(t *testing.T, r *Run, op string, steps ...string) {
 		for _, name := range steps {
 			if st["op"] == name {
 				seen[name] = true
-				if st["op_id"] != op {
-					t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
-						name, op, st["op_id"], r.ReplaySteps)
-				}
+			}
+			if st["op"] == name && st["op_id"] != op {
+				t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
+					name, op, st["op_id"], r.ReplaySteps)
 			}
 		}
 	}
@@ -451,7 +463,7 @@ func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
-	s.bank.TerminalDelay = 1500 * time.Millisecond
+	s.bank.TerminalDelay = lateBankAnswer
 	replies := callEffect(s, r.ID, job.Token, "submit")
 	awaitDispatchedLedger(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
@@ -487,8 +499,8 @@ func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
 	}
 	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
 	s.st.Runs[r.ID].Scenario = "timeout"
-	s.bank.CallTimeout = 1500 * time.Millisecond
-	s.bank.TerminalDelay = 300 * time.Millisecond
+	s.bank.CallTimeout = submitTimeout
+	s.bank.TerminalDelay = delayedBankAnswer
 	replies := callEffect(s, r.ID, job.Token, "submit")
 	awaitDispatchedLedger(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
@@ -525,9 +537,11 @@ func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
 // the ledger. A restart blocks the run and writes nothing into the ledger:
 // the completion never forces the machine past its own rules.
 func TestEffectRecordOnAnUndispatchedOperationBlocks(t *testing.T) {
-	e, s, r, _, op := effectRun(t)
+	f := effectRun(t)
+	e, s, r, _, op := f.env, f.svc, f.run, f.job, f.op
 	s.mu.Lock()
-	err := s.commitEffect(r, op, adopted(t, s, r.ID, op), "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+	err := s.commitEffect(r, op, adopted(t, s, r.ID, op),
+		effectAnswer{status: "approved", br: r.BusinessReq, level: fmt.Sprint(r.Decision["level"])})
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -547,7 +561,8 @@ func TestEffectRecordOnAnUndispatchedOperationBlocks(t *testing.T) {
 // check's own.
 func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 	t.Run("unexplained dispatch", func(t *testing.T) {
-		e, s, r, _, op := effectRun(t)
+		f := effectRun(t)
+		e, s, r, _, op := f.env, f.svc, f.run, f.job, f.op
 		s.mu.Lock()
 		m, err := s.machine(r.ID)
 		if err != nil {
@@ -558,7 +573,8 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 			s.mu.Unlock()
 			t.Fatalf("premise: the dispatch must be accepted, got %+v", out)
 		}
-		err = s.commitEffect(r, op, adopted(t, s, r.ID, op), "approved", r.BusinessReq, fmt.Sprint(r.Decision["level"]))
+		err = s.commitEffect(r, op, adopted(t, s, r.ID, op),
+			effectAnswer{status: "approved", br: r.BusinessReq, level: fmt.Sprint(r.Decision["level"])})
 		s.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -570,12 +586,13 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 		}
 	})
 	t.Run("snapshot missing a step in the middle", func(t *testing.T) {
-		e, s, r, job, _ := effectRun(t)
+		f := effectRun(t)
+		e, s, r, job, _ := f.env, f.svc, f.run, f.job, f.op
 		if _, err := s.Effect(r.ID, job.Token, "judge"); err != nil {
 			t.Fatal(err)
 		}
 		ledger := readDisk(t, e.ledgerPath(r.ID))
-		trimSnapshot(t, e, r.ID, 2)
+		trimSnapshot(t, e, r.ID, effectSteps)
 		requireBlocked(t, e.open(), r.ID, "LEDGER_SNAPSHOT_MISMATCH")
 		if !bytes.Equal(ledger, readDisk(t, e.ledgerPath(r.ID))) {
 			t.Fatal("startup wrote into the ledger of a run it blocked")
@@ -589,7 +606,8 @@ func TestPendingRecordWithAForeignGapBlocks(t *testing.T) {
 // is written, and a restart is clean. No record can describe itself under
 // that key: the key is not the digest of an execution.
 func TestEffectUnderTheLegacyKeyNeedsNoRecord(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}

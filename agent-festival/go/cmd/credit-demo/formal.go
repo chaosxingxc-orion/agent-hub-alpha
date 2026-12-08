@@ -22,6 +22,8 @@ import (
 const (
 	kindJudgment = "judgment"
 	kindEffect   = "effect"
+	// formalDirMode is the permission of a run's record directory.
+	formalDirMode = 0o755 // the same as that of the runs directory under the data directory
 )
 
 var (
@@ -175,7 +177,7 @@ func (s *Service) commitFormal(runID string, rec *formalRecord) error {
 		return err
 	}
 	dir := s.formalDir(runID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, formalDirMode); err != nil {
 		return err
 	}
 	tmp, err := writeTemporary(dir, raw)
@@ -219,11 +221,17 @@ func writeTemporary(dir string, content []byte) (string, error) {
 	if _, err = tmp.Write(content); err == nil {
 		err = tmp.Sync()
 	}
-	if closeErr := tmp.Close(); err == nil {
+	if closeErr := tmp.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(name)
+		// The temporary file is removed on a best effort. A file that stays
+		// keeps its temporary name, which formalRecords does not take for a
+		// record. A removal that fails is reported together with the first
+		// error.
+		if removeErr := os.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return "", errors.Join(err, removeErr)
+		}
 		return "", err
 	}
 	return name, nil
@@ -243,6 +251,14 @@ func ledgerWriteFailed(out adopt.Outcome) bool {
 func (s *Service) freeze(where string, err error) error {
 	s.storageErr = fmt.Errorf("%w: %s: %v", errStorage, where, err)
 	return s.storageErr
+}
+
+// judgmentContent is what a judge node concluded: its decision, the node that
+// reached it, and the credit level the decision names.
+type judgmentContent struct {
+	decision map[string]any
+	node     string
+	level    string
 }
 
 // commitJudgment writes the judgment's formal record before the adoption
@@ -291,6 +307,13 @@ func (s *Service) operationNode(r *Run, op string) (nodeExecution, bool) {
 	return nodeExecution{}, false
 }
 
+// effectAnswer is what the bank has answered to an effect so far, and what
+// the effect was called under: the status, which is empty while the bank has
+// not answered, the business request and the credit level.
+type effectAnswer struct {
+	status, br, level string
+}
+
 // commitEffect writes the bank's terminal answer as the effect's formal
 // record, before the ledger event and the snapshot. The record carries the
 // digest of the decision the effect was called under. The caller takes that
@@ -299,7 +322,7 @@ func (s *Service) operationNode(r *Run, op string) (nodeExecution, bool) {
 // An effect under the legacy key, op-<run>, writes no record: that key is not
 // the digest of an execution, so no record could describe itself. The ledger
 // event and the snapshot then stand alone, as they did before records.
-func (s *Service) commitEffect(r *Run, op, digest, status, br, level string) error {
+func (s *Service) commitEffect(r *Run, op, digest string, ans effectAnswer) error {
 	if op == "op-"+r.ID {
 		return nil
 	}
@@ -307,8 +330,8 @@ func (s *Service) commitEffect(r *Run, op, digest, status, br, level string) err
 	if !ok {
 		return s.freeze("formal record", fmt.Errorf("%w: %s", errFormalUnknown, op))
 	}
-	rec := &formalRecord{Kind: kindEffect, O: *o.logicalExecution(), Op: op, Digest: digest, Status: status,
-		Receipt: effectReceipt(status, br, level), At: now()}
+	rec := &formalRecord{Kind: kindEffect, O: *o.logicalExecution(), Op: op, Digest: digest, Status: ans.status,
+		Receipt: effectReceipt(ans.status, ans.br, ans.level), At: now()}
 	if err := s.commitFormal(r.ID, rec); err != nil {
 		return s.freeze("formal record", err)
 	}

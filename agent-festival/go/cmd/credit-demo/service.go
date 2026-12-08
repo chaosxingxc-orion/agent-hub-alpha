@@ -221,9 +221,13 @@ func loadService(cfg Config) (*Service, error) {
 	}
 	s.bank = NewProvider(func(string, string, string) {})
 	s.bank.TerminalDelay = 4 * time.Second
-	s.effectWait = 40 * time.Second
+	s.effectWait = defaultEffectWait
 	return s, nil
 }
+
+// defaultEffectWait is how long an effect waits for the bank's terminal
+// answer when no other wait is set.
+const defaultEffectWait = 40 * time.Second // the wait the service starts with and falls back to
 
 // save must be called with s.mu held.
 var errStorage = errors.New("persistent record unavailable; restart after repairing storage")
@@ -1124,7 +1128,7 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.adoptJudgment(r, m, req, decision, step, level, fresh)
+	return s.adoptJudgment(r, m, req, judgmentContent{decision: decision, node: step, level: level}, fresh)
 }
 
 // adoptJudgment is the ledger half of a judgment: the adoption machine's
@@ -1132,8 +1136,8 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 // decision and node result. A retry the machine has already adopted is served
 // with the stored result. A record this call has just written is discarded
 // when the machine refuses: a refused request is no formal result.
-func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, decision map[string]any,
-	step, level string, fresh *formalRecord) (string, error) {
+func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, content judgmentContent,
+	fresh *formalRecord) (string, error) {
 	out := m.Adopt(req)
 	if ledgerWriteFailed(out) {
 		// Do not publish a replay step or grant new writes after an uncertain
@@ -1156,17 +1160,17 @@ func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, de
 		}
 		return "", fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
 	}
-	st := r.Steps[step]
+	st := r.Steps[content.node]
 	if out.Status == "reused" {
-		return s.serveReusedJudgment(st, step, decision)
+		return s.serveReusedJudgment(st, content.node, content.decision)
 	}
-	r.Decision, r.DecisionOp = decision, req.Identity.OperationID
+	r.Decision, r.DecisionOp = content.decision, req.Identity.OperationID
 	r.BusinessReq = req.Identity.BusinessRequestID
-	output := judgmentOutput(decision)
+	output := judgmentOutput(content.decision)
 	// Publish the adopted value and the reusable node result in one snapshot.
 	// The executor's later StepPut is idempotent, including a lost HTTP reply.
-	st.Activity = "判断已采纳：" + level
-	st.Status, st.Output, st.FinishedAt = "done", "[step:"+step+"]\n"+output, now()
+	st.Activity = "判断已采纳：" + content.level
+	st.Status, st.Output, st.FinishedAt = "done", "[step:"+content.node+"]\n"+output, now()
 	if err := s.save(); err != nil {
 		return "", err
 	}
@@ -1269,7 +1273,7 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	status := s.awaitBank(br)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.settleEffect(r, m, op, digest, status, br, level); err != nil {
+	if err := s.settleEffect(r, m, op, digest, effectAnswer{status: status, br: br, level: level}); err != nil {
 		return "", err
 	}
 	return effectOutput(status, br, level), nil
@@ -1314,7 +1318,7 @@ func (s *Service) noteUnknownEffect(r *Run, m *adopt.Machine, op string, cause e
 func (s *Service) awaitBank(requestID string) string {
 	wait := s.effectWait
 	if wait <= 0 {
-		wait = 40 * time.Second
+		wait = defaultEffectWait
 	}
 	deadline := time.Now().Add(wait)
 	status := ""
@@ -1331,19 +1335,21 @@ func (s *Service) awaitBank(requestID string) string {
 // settleEffect records the bank's answer. A terminal answer is committed as
 // the effect's formal record first; the ledger event and the snapshot follow
 // it. It must be called with s.mu held.
-func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, digest, status, br, level string) error {
+func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, digest string, ans effectAnswer) error {
 	if st := m.State(op); st == adopt.StateDispatched || st == adopt.StateUnresolved {
-		switch status {
+		switch ans.status {
 		case "approved", "declined", "cancelled":
-			if err := s.commitEffect(r, op, digest, status, br, level); err != nil {
+			if err := s.commitEffect(r, op, digest, ans); err != nil {
 				return err
 			}
-			if err := s.finishEffect(r, m, op, status); err != nil {
+			if err := s.finishEffect(r, m, op, ans.status); err != nil {
 				return err
 			}
+		default:
+			// The bank has not answered. Nothing is committed or finished.
 		}
 	}
-	r.Receipt, r.ReceiptOf = effectReceipt(status, br, level), status
+	r.Receipt, r.ReceiptOf = effectReceipt(ans.status, ans.br, ans.level), ans.status
 	return s.save()
 }
 

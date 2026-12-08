@@ -18,7 +18,8 @@ import (
 // judgment, the state a crash leaves between the record and the ledger
 // write, a restart completes both from the record instead of blocking.
 func TestJudgmentRecordAloneCompletesOnRestart(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	before := captureDisk(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
@@ -54,7 +55,8 @@ func TestJudgmentRecordAloneCompletesOnRestart(t *testing.T) {
 // still at what it held before the judgment, a restart completes the
 // snapshot from the record. The ledger is not written.
 func TestJudgmentRecordAndLedgerCompleteOnRestart(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	before := captureDisk(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
@@ -78,7 +80,8 @@ func TestJudgmentRecordAndLedgerCompleteOnRestart(t *testing.T) {
 // adoption's ledger write fails, the record is already on disk, and a
 // restart completes the judgment from it.
 func TestJudgmentRecordPrecedesTheLedgerWrite(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	// A ledger the machine cannot write: its directory does not exist. This
 	// stops root too, so the probe also holds where tests run as root, as in
 	// the image build.
@@ -103,7 +106,8 @@ func TestJudgmentRecordPrecedesTheLedgerWrite(t *testing.T) {
 // R1. The same material delivered again returns the same output. The record
 // is not written again. The ledger keeps recording the delivery as history.
 func TestJudgmentRedeliveryKeepsTheRecord(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	first, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +131,8 @@ func TestJudgmentRedeliveryKeepsTheRecord(t *testing.T) {
 // R2. Other material for the same o conflicts, as before the record existed.
 // Neither the record nor the node's result changes.
 func TestJudgmentOtherMaterialKeepsTheRecord(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	first, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +155,8 @@ func TestJudgmentOtherMaterialKeepsTheRecord(t *testing.T) {
 // R3. A record that cannot be read is not taken for an absent one: the
 // judgment is refused, nothing is adopted, and a restart blocks the run.
 func TestJudgmentCorruptRecordIsRefused(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +175,8 @@ func TestJudgmentCorruptRecordIsRefused(t *testing.T) {
 // o and no record. Other material then conflicts, and no record is left
 // behind for a request the machine refused.
 func TestJudgmentLegacyConflictLeavesNoRecord(t *testing.T) {
-	_, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	_, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +199,8 @@ func TestJudgmentLegacyConflictLeavesNoRecord(t *testing.T) {
 // snapshot step explains blocks the run at startup, and startup writes
 // nothing into the ledger.
 func TestUnbackedLedgerEventStillBlocks(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	before := captureDisk(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
@@ -212,7 +220,8 @@ func TestUnbackedLedgerEventStillBlocks(t *testing.T) {
 // ledger adopted contradicts the ledger. A restart blocks the run and writes
 // nothing into the ledger.
 func TestRecordContradictingTheLedgerBlocks(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +237,10 @@ func TestRecordContradictingTheLedgerBlocks(t *testing.T) {
 	}
 	rec.Decision, rec.Digest = forged, digest
 	rec.Request["payload_digest"] = digest
-	raw, _ := json.Marshal(&rec)
+	raw, err := json.Marshal(&rec)
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeDisk(t, path, raw)
 	if got, err := s.readFormal(r.ID, op, kindJudgment); err != nil || got.Digest != digest {
 		t.Fatalf("premise: the forged record must be a valid record, got %v", err)
@@ -245,7 +257,8 @@ func TestRecordContradictingTheLedgerBlocks(t *testing.T) {
 // snapshot contradicts the record, and the run is blocked. The ledger is
 // not written: the record is not adopted over the other decision.
 func TestRecordNeverReplacesAnotherDecisionOfTheOperation(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	before := captureDisk(t, e, r.ID)
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
@@ -262,7 +275,8 @@ func TestRecordNeverReplacesAnotherDecisionOfTheOperation(t *testing.T) {
 // existed: by the adoption check's own cause. The record is not touched, and
 // startup does not rebuild the deleted ledger from it.
 func TestDeletedLedgerKeepsItsOwnCause(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -293,8 +307,8 @@ func fileUnderLegacyKey(t *testing.T, e *ar04Env, s *Service, r *Run, op string)
 	if err := json.Unmarshal(readDisk(t, e.ledgerPath(r.ID)), &event); err != nil {
 		t.Fatal(err)
 	}
-	identity, _ := event["identity"].(map[string]any)
-	idempotency, _ := event["idempotency"].(map[string]any)
+	identity := objectOf(t, event, "identity")
+	idempotency := objectOf(t, event, "idempotency")
 	identity["operation_id"], idempotency["operation_id"] = legacy, legacy
 	delete(identity, "logical_execution")
 	raw, err := json.Marshal(&event)
@@ -307,10 +321,17 @@ func fileUnderLegacyKey(t *testing.T, e *ar04Env, s *Service, r *Run, op string)
 	if err := json.Unmarshal(readDisk(t, path), &state); err != nil {
 		t.Fatal(err)
 	}
-	run := state["runs"].(map[string]any)[r.ID].(map[string]any)
+	run := objectOf(t, objectOf(t, state, "runs"), r.ID)
 	run["decision_op"] = legacy
-	steps := run["replay_steps"].([]any)
-	stored := steps[0].(map[string]any)["request"].(map[string]any)["identity"].(map[string]any)
+	steps := listUnder(t, run, "replay_steps")
+	if len(steps) == 0 {
+		t.Fatalf("the snapshot holds no replay step to file under the legacy key: %+v", run)
+	}
+	first, ok := steps[0].(map[string]any)
+	if !ok {
+		t.Fatalf("the first replay step is not an object: %T", steps[0])
+	}
+	stored := objectOf(t, objectOf(t, first, "request"), "identity")
 	stored["operation_id"] = legacy
 	delete(stored, "logical_execution")
 	if raw, err = json.Marshal(&state); err != nil {
@@ -340,7 +361,8 @@ func lastEvent(t *testing.T, s *Service, runID string) ledger.Event {
 // records one reuse under that key. It writes no record: the adoption is
 // filed under another key, and no record can carry that key.
 func TestRetryUnderTheLegacyKeyWritesNoRecord(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	out, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -369,7 +391,8 @@ func TestRetryUnderTheLegacyKeyWritesNoRecord(t *testing.T) {
 // R6. The same retry with other material conflicts under the legacy key. It
 // leaves no record, and a restart is clean.
 func TestRetryUnderTheLegacyKeyWithOtherMaterialLeavesNoRecord(t *testing.T) {
-	e, s, r, job, op := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, op := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +419,8 @@ func TestRetryUnderTheLegacyKeyWithOtherMaterialLeavesNoRecord(t *testing.T) {
 // so does the effect called under it. A retry of the first node writes no
 // record and leaves the second node the task's decision.
 func TestLegacyRunGetsRecordsForWhatItAdoptsNow(t *testing.T) {
-	e, s, r, job, first := readyRun(t, twoJudgeAgents())
+	f := readyRun(t, twoJudgeAgents())
+	e, s, r, job, first := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +444,7 @@ func TestLegacyRunGetsRecordsForWhatItAdoptsNow(t *testing.T) {
 	}
 	recs, err := s.formalRecords(r.ID)
 	t.Logf("R7 records of the run: %d, %v", len(recs), err)
-	if err != nil || len(recs) != 2 {
+	if err != nil || len(recs) != recordsAfterSecondJudgment {
 		t.Fatalf("the run must hold the second judgment's record and the effect's, got %d, %v", len(recs), err)
 	}
 	got := requireOpen(t, e.open(), r.ID)
@@ -444,7 +468,8 @@ func adoptedSecondNode(t *testing.T, s *Service, r *Run, first string) string {
 // and its ledger event. The restart completes the ledger and the snapshot
 // from the record. The first node's legacy event stays as it was.
 func TestLegacyRunCompletesFromItsNewRecordOnRestart(t *testing.T) {
-	e, s, r, job, first := readyRun(t, twoJudgeAgents())
+	f := readyRun(t, twoJudgeAgents())
+	e, s, r, job, first := f.env, f.svc, f.run, f.job, f.op
 	if _, err := s.Judgment(r.ID, job.Token, "judge", committedRaw); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +487,8 @@ func TestLegacyRunCompletesFromItsNewRecordOnRestart(t *testing.T) {
 		t.Fatalf("the second judgment was not completed from its record: %+v", got)
 	}
 	events := ledgerEvents(t, restarted, r.ID)
-	if len(events) != 2 || events[0].Outcome.Status != "adopted" || events[0].Identity.OperationID != "op-"+r.ID ||
+	if len(events) != eventsAfterReissue ||
+		events[0].Outcome.Status != "adopted" || events[0].Identity.OperationID != "op-"+r.ID ||
 		events[1].Outcome.Status != "adopted" || events[1].Identity.OperationID != second {
 		t.Fatalf("the ledger must hold the legacy adoption and the re-issued one: %+v", events)
 	}

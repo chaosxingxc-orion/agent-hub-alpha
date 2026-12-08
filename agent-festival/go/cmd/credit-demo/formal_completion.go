@@ -227,6 +227,10 @@ func (s *Service) reissueFormal(m *adopt.Machine, rec *formalRecord) (bool, erro
 		} else {
 			out = m.MarkFailed(rec.Op)
 		}
+	default:
+		// validateFormal refuses a record of another kind when it is read.
+		// Should one reach this point, nothing is re-issued for it.
+		return false, nil
 	}
 	if ledgerWriteFailed(out) {
 		return false, fmt.Errorf("adoption ledger: %s", out.Detail)

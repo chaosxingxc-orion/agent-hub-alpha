@@ -19,6 +19,32 @@ import (
 
 const formalHelperEnv = "CREDIT_FORMAL_HELPER"
 
+// Waits, bounds and counts the probes on formal records use. The service's
+// default wait for the bank is 40 seconds. The probes shorten it, so that a
+// wrong path fails fast instead of holding the suite. Each constant says on
+// its own line what it stands for.
+const (
+	testFileMode                = 0o600                   // only the service's user reads or writes these files
+	testDirMode                 = 0o755                   // the permission of the directories the probes make
+	fastBankEffectWait          = 3 * time.Second         // how long an effect waits for the bank after fastBank
+	shortEffectWait             = 20 * time.Millisecond   // lets a probe stop waiting for a bank that does not answer
+	probeTimeout                = 5 * time.Second         // bounds every wait for an effect call to return
+	servedAgainWithin           = 2 * time.Second         // serving an effect again from the record skips the bank
+	pollEvery                   = 5 * time.Millisecond    // the pause between two looks at the disk
+	awaitRecordsFor             = 10 * time.Second        // bounds the wait for the writer process to commit records
+	awaitRecordsEvery           = 10 * time.Millisecond   // the pause between two looks at the records
+	minKillDelayMs              = 50                      // the earliest kill of the writer process, in milliseconds
+	killDelaySpreadMs           = 400                     // the span after it in which the kill is placed, in milliseconds
+	delayedBankAnswer           = 300 * time.Millisecond  // the bank answers after a while, so that a probe acts before it
+	lateBankAnswer              = 1500 * time.Millisecond // the bank answers after a second judge node can be adopted
+	submitTimeout               = 1500 * time.Millisecond // makes the bank's submit call time out
+	eventsAfterEffectCompletion = 3                       // the adoption, the dispatch and the completion
+	effectSteps                 = 2                       // the effect's dispatch and the step that records its outcome
+	recordsAfterSecondJudgment  = 2                       // the second judgment's record and the effect's
+	eventsAfterReissue          = 2                       // the legacy adoption and the re-issued one
+	longRationaleRepeats        = 900                     // a rationale far longer than a usual model answer
+)
+
 // judgmentFixture is a valid judgment record of node i in run R1. Its
 // rationale is 256 KiB, so that writing the record takes measurable time.
 func judgmentFixture(i int) *formalRecord {
@@ -56,7 +82,7 @@ func readDiskMaybe(path string) ([]byte, bool) {
 
 func writeDisk(t *testing.T, path string, content []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, content, 0600); err != nil {
+	if err := os.WriteFile(path, content, testFileMode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -85,7 +111,7 @@ func putDecision(t *testing.T, e *ar04Env, runID, op string) {
 	if err := json.Unmarshal(readDisk(t, path), &state); err != nil {
 		t.Fatal(err)
 	}
-	run := state["runs"].(map[string]any)[runID].(map[string]any)
+	run := objectOf(t, objectOf(t, state, "runs"), runID)
 	run["decision"] = map[string]any{"level": "deny", "rationale": "another decision",
 		"evidence_steps": []any{"related"}, "case": "C006"}
 	run["decision_op"] = op
@@ -94,6 +120,37 @@ func putDecision(t *testing.T, e *ar04Env, runID, op string) {
 		t.Fatal(err)
 	}
 	writeDisk(t, path, raw)
+}
+
+// objectOf is the object a decoded document holds under key. A document that
+// holds nothing under key, or something that is not an object, fails the
+// probe: a probe cannot edit what is not there.
+func objectOf(t *testing.T, doc map[string]any, key string) map[string]any {
+	t.Helper()
+	value, ok := doc[key]
+	if !ok {
+		t.Fatalf("the document holds nothing under %q", key)
+	}
+	obj, ok := value.(map[string]any)
+	if !ok {
+		t.Fatalf("the document holds a %T under %q, not an object", value, key)
+	}
+	return obj
+}
+
+// listUnder is the list a decoded document holds under key. A document that
+// holds nothing under key, or something that is not a list, fails the probe.
+func listUnder(t *testing.T, doc map[string]any, key string) []any {
+	t.Helper()
+	value, ok := doc[key]
+	if !ok {
+		t.Fatalf("the document holds nothing under %q", key)
+	}
+	list, ok := value.([]any)
+	if !ok {
+		t.Fatalf("the document holds a %T under %q, not a list", value, key)
+	}
+	return list
 }
 
 // diskState is what a run's ledger and the snapshot held at one moment.
@@ -150,8 +207,8 @@ func trimSnapshot(t *testing.T, e *ar04Env, runID string, n int) {
 	if err := json.Unmarshal(readDisk(t, path), &state); err != nil {
 		t.Fatal(err)
 	}
-	run := state["runs"].(map[string]any)[runID].(map[string]any)
-	steps := run["replay_steps"].([]any)
+	run := objectOf(t, objectOf(t, state, "runs"), runID)
+	steps := listUnder(t, run, "replay_steps")
 	if len(steps) <= n {
 		t.Fatalf("the snapshot has %d steps, cannot drop %d", len(steps), n)
 	}
@@ -175,17 +232,28 @@ func countEvents(events []ledger.Event, status string) int {
 	return n
 }
 
+// runFixture is what the probes get for a run that is ready for a judgment:
+// the environment, the service, the run, the executor's job and the operation
+// id of the judge node "judge".
+type runFixture struct {
+	env *ar04Env
+	svc *Service
+	run *Run
+	job *Job
+	op  string
+}
+
 // readyRun is a leased run whose evidence step is done, ready for a judgment.
-// The last value is the operation id of its judge node.
-func readyRun(t *testing.T, agents []PlanAgent) (*ar04Env, *Service, *Run, *Job, string) {
+func readyRun(t *testing.T, agents []PlanAgent) runFixture {
 	t.Helper()
-	e := newAR04(t, false)
-	s := e.open()
-	_, r := proposeAndApproveAgents(e, s, agents)
-	job := leaseForRun(t, s, r)
-	publishEvidence(t, s, job)
-	p := s.st.Plans[r.PlanID][r.PlanVersion-1]
-	return e, s, r, job, nodeExecutionOf(r, p, "judge").operationID()
+	f := runFixture{env: newAR04(t, false)}
+	f.svc = f.env.open()
+	_, f.run = proposeAndApproveAgents(f.env, f.svc, agents)
+	f.job = leaseForRun(t, f.svc, f.run)
+	publishEvidence(t, f.svc, f.job)
+	p := f.svc.st.Plans[f.run.PlanID][f.run.PlanVersion-1]
+	f.op = nodeExecutionOf(f.run, p, "judge").operationID()
+	return f
 }
 
 const committedRaw = `{"level":"grant-50000","evidence_steps":["related"],"rationale":"committed"}`
@@ -195,7 +263,7 @@ const committedRaw = `{"level":"grant-50000","evidence_steps":["related"],"ratio
 func fastBank(s *Service) {
 	s.bank.TerminalDelay = time.Millisecond
 	s.bank.AcceptDelay = time.Millisecond
-	s.effectWait = 3 * time.Second
+	s.effectWait = fastBankEffectWait
 }
 
 func requireOpen(t *testing.T, s *Service, runID string) *Run {
@@ -391,7 +459,10 @@ func TestFormalWriterHelperProcess(t *testing.T) {
 		t.Skip("runs only as the helper of TestFormalPublishLeavesNoPartialRecordUnderKill")
 	}
 	s := &Service{cfg: Config{DataDir: dir}}
-	for i := 0; ; i++ {
+	// The loop ends with the process: the parent kills it once it has committed
+	// records. The condition repeats the guard above. It states what the loop
+	// relies on, and it holds for as long as the process runs.
+	for i := 0; dir != ""; i++ {
 		if err := s.commitFormal("R1", judgmentFixture(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -407,9 +478,25 @@ func startFormalWriter(t *testing.T, dir string) func() {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	// The probe calls stop itself, and the cleanup calls it again. The second
+	// call does nothing.
+	stopped := false
 	stop := func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if stopped {
+			return
+		}
+		stopped = true
+		// The writer is expected to be running, and Wait is expected to report
+		// that it was killed. Any other outcome fails the test.
+		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("stopping the writer: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Errorf("waiting for the stopped writer: %v", err)
+			}
+		}
 	}
 	t.Cleanup(stop)
 	return stop
@@ -419,7 +506,7 @@ func startFormalWriter(t *testing.T, dir string) func() {
 func awaitRecords(t *testing.T, dir string, n int) {
 	t.Helper()
 	s := &Service{cfg: Config{DataDir: dir}}
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(awaitRecordsFor); time.Now().Before(deadline); time.Sleep(awaitRecordsEvery) {
 		list, err := s.formalRecords("R1")
 		if err != nil {
 			t.Fatalf("a record of the running writer cannot be read: %v", err)
@@ -445,7 +532,7 @@ func TestFormalPublishLeavesNoPartialRecordUnderKill(t *testing.T) {
 		dir := t.TempDir()
 		stop := startFormalWriter(t, dir)
 		awaitRecords(t, dir, 1) // the writer is committing
-		time.Sleep(time.Duration(50+rng.Intn(400)) * time.Millisecond)
+		time.Sleep(time.Duration(minKillDelayMs+rng.Intn(killDelaySpreadMs)) * time.Millisecond)
 		stop()
 		list, err := (&Service{cfg: Config{DataDir: dir}}).formalRecords("R1")
 		if err != nil {
@@ -465,7 +552,7 @@ func TestFormalPublishLeavesNoPartialRecordUnderKill(t *testing.T) {
 // use it also hold where tests run as root, as in the image build.
 func blockFormalDir(t *testing.T, e *ar04Env, runID string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(e.dir, "runs", runID), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(e.dir, "runs", runID), testDirMode); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(t.TempDir(), "no-such-directory")
@@ -478,7 +565,8 @@ func blockFormalDir(t *testing.T, e *ar04Env, runID string) {
 // error, and nothing reaches the ledger. Reading the record still works in
 // this setup: there is none.
 func TestJudgmentStopsWhenTheRecordCannotBeWritten(t *testing.T) {
-	e, s, r, job, _ := readyRun(t, ar04Agents())
+	f := readyRun(t, ar04Agents())
+	e, s, r, job, _ := f.env, f.svc, f.run, f.job, f.op
 	blockFormalDir(t, e, r.ID)
 	_, err := s.Judgment(r.ID, job.Token, "judge", committedRaw)
 	if !errors.Is(err, errStorage) {
