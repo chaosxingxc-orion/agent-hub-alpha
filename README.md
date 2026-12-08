@@ -16,6 +16,8 @@
 
 协作者或 AI 判断发布能力时，以发布架构指定的标签、提交和证据为准。读取下一版规划时，同时核对其 `reviewed_main` 和条目状态。每次锁版按[架构归档约定](docs/architecture/README.md)新增一对文件，再更新此表。
 
+**关联工程**　项目维护 [openJiuwen agent-solution 的 GitCode fork](https://gitcode.com/xingchao_ml/agent-solution)。接入节点时，参阅[任务、节点调用、服务实例状态与 Agent Ops 的复用边界](docs/architecture/node-states-and-agent-ops.md)。
+
 ## 1. 我们要解决什么问题
 
 上一代智能体框架主要围绕 Agentic Model 的规划、执行、反思和重规划构建 Agent Loop。这让模型能够处理开放任务，但在企业核心业务中，同一业务依据被反复送入生成式模型时，可能产生不同路径、判断或执行结果。

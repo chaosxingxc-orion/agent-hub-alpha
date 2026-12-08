@@ -28,6 +28,10 @@ target_release: null
 
 [锁版后主线差异](https://github.com/chaosxingxc-orion/agent-hub-alpha/compare/v0.1.0...433acf372e61ca85faae100bef5673ccaca8e2b1) · [#81 的 W04 交接](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/81#issuecomment-7468738930) · [#69 的普通年报验收口径](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/69#issuecomment-7454596120) · [正式结果的边界讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/2#note_207649680)
 
+## 节点状态接入（规划）
+
+首轮以年报抽取节点区分任务进度、单次远端调用与服务实例可用性。复用 Agent Ops 的观测和 RDC 的实例状态；具体契约、来源及验收用例见[接入节点的状态](../node-states-and-agent-ops.md)。
+
 ## 后续扩展
 
 跨任务知识消费要单独验证来源、模型及方法版本、撤回传播和命中后的零模型调用。完整 Java SDK、开放行业原语和多实例接管各有独立验收范围。全局事件总序与租约自动接管后置。下一次发布只收录在实际发布基线上有证据的条目。
