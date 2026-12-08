@@ -395,6 +395,64 @@ func adopted(t *testing.T, s *Service, runID, op string) string {
 	return digest
 }
 
+// E12. The replay steps of an effect name the effect's own operation, not the
+// run's current decision. The sequence is that of E10. The ledger files the
+// dispatch and the completion under the first judge's operation. A restart
+// compares the snapshot's steps with the ledger event by event. A step that
+// named the second judge's operation would contradict the ledger, and the
+// restart would block a run nothing is wrong with.
+func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "first judge")); err != nil {
+		t.Fatal(err)
+	}
+	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
+	s.bank.TerminalDelay = 1500 * time.Millisecond
+	replies := callEffect(s, r.ID, job.Token, "submit")
+	awaitDispatchedLedger(t, e, r.ID)
+	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
+		t.Fatal(err)
+	}
+	var got effectReply
+	select {
+	case got = <-replies:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect did not return")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	before, _, ok := s.RunByID(r.ID)
+	if !ok {
+		t.Fatal("run lost")
+	}
+	if before.DecisionOp == op {
+		t.Fatal("premise: the run's decision has moved to the second judge")
+	}
+	for _, st := range before.ReplaySteps {
+		if st["op"] == "dispatch" || st["op"] == "mark_completed" {
+			if st["op_id"] != op {
+				t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
+					st["op"], op, st["op_id"], before.ReplaySteps)
+			}
+		}
+	}
+	opened := e.open()
+	after := requireOpen(t, opened, r.ID)
+	for _, st := range after.ReplaySteps {
+		if st["op"] == "dispatch" || st["op"] == "mark_completed" {
+			if st["op_id"] != op {
+				t.Fatalf("after the restart the replay step %q names %v, not the effect's operation %s",
+					st["op"], st["op_id"], op)
+			}
+		}
+	}
+}
+
 // X3. A receipt record for an operation that was never dispatched contradicts
 // the ledger. A restart blocks the run and writes nothing into the ledger:
 // the completion never forces the machine past its own rules.
