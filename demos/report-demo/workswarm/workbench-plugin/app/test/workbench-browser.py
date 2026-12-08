@@ -27,7 +27,7 @@ window.WebSocket = class {
     const blocked = n => f.statuses['R'+n]==='blocked' && f.blockedReason ? {blocked_reason:f.blockedReason} : {};
     if (m.method.endsWith('.plans')) {
       reply({plans:[1,2].map(n => ({plan:'T-'+String(n).repeat(32), version:1, case:'C006', goal:f.candidates ? '批准前须人工核验年报' : 'fixture '+n, ok:true,
-        ...(f.candidates ? {} : {run:'T-'+String(n).repeat(32), run_status:f.statuses['R'+n], ...blocked(n)})}))});
+        ...(f.candidates ? {} : {run:'T-'+String(n).repeat(32), run_status:f.statuses['R'+n], wait_reason:f.waitReason, ...blocked(n)})}))});
     } else if (m.method.endsWith('.graph')) {
       const n = (m.params.plan || m.params.run) === 'T-'+ '2'.repeat(32) ? 2 : 1;
       if (f.candidates) {
@@ -35,7 +35,7 @@ window.WebSocket = class {
         return reply({plan:'T-'+String(n).repeat(32), version:1, case:'C006', goal:'批准前须人工核验年报', hash, ok:true, rev:String(++f.rev),
           nodes:[], layers:[], approve:'plugin', task_status:'AWAITING_APPROVAL', ...policy});
       }
-      reply({plan:'T-'+String(n).repeat(32), version:1, case:'C006', goal:'fixture '+n, hash:'fixture', ok:true, rev:String(++f.rev), nodes:[], layers:[],
+      reply({plan:'T-'+String(n).repeat(32), version:1, case:'C006', goal:'fixture '+n, hash:'fixture', ok:true, rev:String(++f.rev), nodes:[], layers:[], wait_reason:f.waitReason,
         run:{id:'T-'+String(n).repeat(32), status:f.statuses['R'+n], leases:1, url:''}, ...blocked(n),
         ...(f.human ? {human_review:{url:'http://127.0.0.1:8190/ui/tasks/T-'+String(n).repeat(32),checks:[{node:'check',check_artifact:'fixture',object_digest:'sha256:fixture'}]}} : {})});
     } else if (m.method.endsWith('.resume')) {
@@ -81,6 +81,17 @@ class WorkbenchBrowserTests(unittest.TestCase):
     def resume(self):
         self.page.locator(".wb-resume input").fill("fixture-only")
         self.page.locator(".wb-resume button").click()
+
+    def test_wait_reasons_on_graph_and_list(self):
+        for reason, label in [
+            ("WAITING_INPUT", "等待人工处理或补充材料"), ("WAITING_AUTH", "等待授权"),
+            ("WAITING_REMOTE", "等待远端回执"), ("WAITING_RECONCILIATION", "等待对账"),
+            ("UNKNOWN", "结果未知，待核对"), ("PAUSED", "任务已暂停"), (None, "任务等待中"),
+        ]:
+            with self.subTest(reason=reason):
+                self.page.evaluate("reason => { fixture.waitReason = reason }", reason)
+                expect(self.page.locator(".cg-head")).to_contain_text(label)
+                expect(self.page.locator(".wb-item.on .chip")).to_have_text(label, timeout=10000)
 
     def test_human_fallback_is_visible_and_disappears_after_resolved_projection(self):
         self.page.evaluate("window.fixture.human=true")

@@ -5,13 +5,13 @@ import { createRoot } from "react-dom/client";
 import { ReactFlowProvider } from "@xyflow/react";
 import { CreditGraph } from "../flow/CreditGraph";
 import { ensureStyle } from "../flow/styles";
-import type { BlockedReason, Graph, Options } from "../types";
+import { waitingLabel, type BlockedReason, type Graph, type Options } from "../types";
 import { newer } from "../order";
 import { Gateway, type GatewayError } from "./gateway";
 import pageCss from "./page.css";
 import { HumanReviewNotice } from "./HumanReviewNotice";
 
-interface PlanRow { plan: string; version: number; case: string; goal: string; ok: boolean; run?: string; run_status?: string; blocked_reason?: BlockedReason }
+interface PlanRow { plan: string; version: number; case: string; goal: string; ok: boolean; run?: string; run_status?: string; wait_reason?: string; blocked_reason?: BlockedReason }
 type Pick = { plan: string; v: number };
 
 const gw = new Gateway();
@@ -22,7 +22,7 @@ function statusOf(p: PlanRow): [string, string] {
   if (p.run_status === "done") return ["ok", "已完成"];
   if (p.run_status === "failed") return ["bad", "执行失败"];
   if (p.run_status === "blocked") return ["bad", "任务受阻"];
-  if (p.run_status === "waiting") return ["wait", "等待核对"];
+  if (p.run_status === "waiting") return ["wait", waitingLabel(p.wait_reason)];
   if (p.run_status) return ["run", "执行中"];
   if (!p.ok) return ["bad", "预检未通过"];
   return ["wait", "待批准"];
@@ -57,7 +57,7 @@ function ResumeControl({ run, onAccepted, onMessage }: { run: string; onAccepted
       setPassword(""); pending.current = false; setBusy(false);
     }
   }}>
-    <span>{run} 正在等待核对。使用Go 配置的演示账号 恢复原任务。</span>
+    <span>如需恢复 {run}，请使用已配置的演示账号。</span>
     <label>演示密码 <input type="password" value={password} autoComplete="off" disabled={busy}
       onChange={(e) => setPassword(e.target.value)} /></label>
     <button type="submit" disabled={busy || !password}>{busy ? "提交中…" : "核对原任务并继续"}</button>

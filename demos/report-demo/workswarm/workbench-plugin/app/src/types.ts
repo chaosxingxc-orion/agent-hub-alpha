@@ -18,7 +18,7 @@ export interface Graph {
   verify?: { ok: boolean; summary: string; checks: Check[] };
   selection?: {id:string;digest:string;eligibility:unknown[];ranking:unknown[];selection:string[];composition:unknown};
   reports?: {node:string;artifact_id:string;digest:string;output:unknown;check_outcome:string;can_approve:boolean}[];
-  task_status?: string; delivery_receipts?: unknown[];
+  wait_reason?: string; task_status?: string; delivery_receipts?: unknown[];
   blocked_reason?: BlockedReason;
   human_review_required?: boolean;
   human_review?: {url:string;checks:{node:string;check_artifact:string;object_digest:string;reason?:string}[]};
@@ -42,4 +42,16 @@ export type Tone = "ok" | "bad" | "mute";
 export function condLabel(w: RunIf) {
   if (!w.negate && /GRANT/.test(w.contains)) return "同意时";
   return (w.negate ? "不含 " : "含 ") + w.contains;
+}
+
+export function waitingLabel(reason?: string): string {
+  switch (reason) {
+    case "WAITING_INPUT": return "等待人工处理或补充材料";
+    case "WAITING_AUTH": return "等待授权";
+    case "WAITING_REMOTE": return "等待远端回执";
+    case "WAITING_RECONCILIATION": return "等待对账";
+    case "UNKNOWN": return "结果未知，待核对";
+    case "PAUSED": return "任务已暂停";
+    default: return "任务等待中";
+  }
 }

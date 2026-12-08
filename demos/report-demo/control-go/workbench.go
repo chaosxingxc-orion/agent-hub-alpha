@@ -45,6 +45,18 @@ var blockedMessages = map[string]string{
 	"TENANT_SCOPE_VIOLATION":    "当前执行身份的租户与任务不符。请维护人员核对授权。",
 }
 
+// A pause can coexist with any task status. Keep the raw status available
+// separately and expose the immediate reason for the waiting projection.
+func workbenchWaitReason(t *Task) string {
+	if workbenchStatus(t) != "waiting" {
+		return ""
+	}
+	if t.Pause {
+		return "PAUSED"
+	}
+	return t.Status
+}
+
 func workbenchBlockedReason(t *Task) map[string]string {
 	switch t.Status {
 	case "NEEDS_REVIEW":
@@ -91,6 +103,9 @@ func (s *Server) workbenchRoutes(m *http.ServeMux) {
 			if t.Status != "AWAITING_APPROVAL" {
 				row["run"] = id
 				row["run_status"] = workbenchStatus(t)
+				if reason := workbenchWaitReason(t); reason != "" {
+					row["wait_reason"] = reason
+				}
 			}
 			if reason := workbenchBlockedReason(t); reason != nil {
 				row["blocked_reason"] = reason
@@ -176,6 +191,9 @@ func (s *Server) workbenchRoutes(m *http.ServeMux) {
 		if t.Status == "AWAITING_APPROVAL" {
 			out["approve"] = "plugin"
 		} else {
+			if reason := workbenchWaitReason(t); reason != "" {
+				out["wait_reason"] = reason
+			}
 			out["run"] = map[string]any{"id": t.ID, "status": workbenchStatus(t), "leases": 1, "url": "", "decision": t.Status}
 		}
 		if reason := workbenchBlockedReason(t); reason != nil {

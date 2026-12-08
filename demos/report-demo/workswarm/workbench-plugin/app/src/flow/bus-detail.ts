@@ -14,7 +14,7 @@ export interface GatewayExchange {
   http_status?: number; outcome: string; error_code?: string; sequence: number;
 }
 export interface RemoteExecution {
-  agent_id: string; task_id: string; status: string; model_calls: number;
+  agent_id: string; task_id: string; status: string; model_calls?: number | null;
   node_execution_id: string; attempt: number; request_id: string; context_id: string;
   input_digest: string; artifact_id: string; artifact_digest: string;
   agent_started_at: string; intent_saved_at?: string; committed_at?: string;
@@ -88,7 +88,7 @@ export function executionDetailHTML(n: GraphNode): string {
     if (gw?.last_error) gateBody += `<details data-detail-section="gateway-error"><summary>最近错误${saved ? "（后续已核对并保存结果）" : ""}</summary><p class="cg-proof-error">${esc(exchangeDescription(gw.last_error))}</p><p class="cg-proof-note">${time(gw.last_error.finished_at)}</p></details>`;
     const gateway = stage(2, "Gateway DIRECT", gateState, gateTone, gateBody);
     const runtime = stage(3, "专业 Agent 执行", saved ? "执行已完成" : r?.agent_started_at ? "已领取节点输入" : "暂无开始记录", saved ? "ok" : r?.agent_started_at ? "active" : "muted",
-      `<dl>${row("逻辑 Agent", b?.agent_id ?? r?.agent_id)}${timed("开始记录", r?.agent_started_at)}${row("模型调用尝试", r ? `${r.model_calls} 次（已记录）` : "尚无记录")}${row("实际执行实例", "未采集")}</dl>`);
+      `<dl>${row("逻辑 Agent", b?.agent_id ?? r?.agent_id)}${timed("开始记录", r?.agent_started_at)}${row("模型调用尝试", r?.model_calls != null ? `${r.model_calls} 次（已记录）` : r ? "未采集" : "尚无记录")}${row("实际执行实例", "未采集")}</dl>`);
     const result = stage(4, "正式结果", reused ? "复用已保存产物" : saved ? "已持久保存" : "尚未提交", saved ? "ok" : "muted",
       saved ? `<dl>${timed("提交时间", r?.committed_at)}${row("产物标识", r?.artifact_id)}</dl><p class="cg-proof-note">输入、任务与上下文校验后持久提交。</p>` : `<p>正式结果提交成功后，下游节点才可消费。</p>`);
     body += `<div class="cg-proof-grid">${discover}${gateway}${runtime}${result}</div>
