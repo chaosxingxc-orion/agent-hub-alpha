@@ -453,6 +453,62 @@ func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
 	}
 }
 
+// E13. The same for the unresolved outcome. The bank's submit call times out,
+// and the second judge is adopted while that call is pending. The ledger files
+// the unresolved outcome and the later completion under the first judge's
+// operation. The snapshot's steps name the same operation, and a restart
+// leaves the run open.
+func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
+	e := newAR04(t, false)
+	s := e.open()
+	_, r := proposeAndApproveAgents(e, s, twoJudgeAgents())
+	job := leaseForRun(t, s, r)
+	publishEvidence(t, s, job)
+	if _, err := s.Judgment(r.ID, job.Token, "judge", judgeRaw("grant-50000", "first judge")); err != nil {
+		t.Fatal(err)
+	}
+	op := nodeExecutionOf(r, s.st.Plans[r.PlanID][r.PlanVersion-1], "judge").operationID()
+	s.st.Runs[r.ID].Scenario = "timeout"
+	s.bank.CallTimeout = 1500 * time.Millisecond
+	s.bank.TerminalDelay = 300 * time.Millisecond
+	replies := callEffect(s, r.ID, job.Token, "submit")
+	awaitDispatchedLedger(t, e, r.ID)
+	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
+		t.Fatal(err)
+	}
+	var got effectReply
+	select {
+	case got = <-replies:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect did not return")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	before, _, ok := s.RunByID(r.ID)
+	if !ok {
+		t.Fatal("run lost")
+	}
+	if before.DecisionOp == op {
+		t.Fatal("premise: the run's decision has moved to the second judge")
+	}
+	seen := map[string]bool{}
+	for _, st := range before.ReplaySteps {
+		switch st["op"] {
+		case "mark_unresolved", "mark_completed":
+			seen[st["op"].(string)] = true
+			if st["op_id"] != op {
+				t.Fatalf("the replay step %q must name the effect's operation %s, not %v.\nsteps: %v",
+					st["op"], op, st["op_id"], before.ReplaySteps)
+			}
+		}
+	}
+	if !seen["mark_unresolved"] || !seen["mark_completed"] {
+		t.Fatalf("premise: the ledger path holds an unresolved outcome and a completion, steps: %v", before.ReplaySteps)
+	}
+	requireOpen(t, e.open(), r.ID)
+}
+
 // X3. A receipt record for an operation that was never dispatched contradicts
 // the ledger. A restart blocks the run and writes nothing into the ledger:
 // the completion never forces the machine past its own rules.
