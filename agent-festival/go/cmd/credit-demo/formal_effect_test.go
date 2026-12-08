@@ -395,6 +395,19 @@ func adopted(t *testing.T, s *Service, runID, op string) string {
 	return digest
 }
 
+// effectReplyOf waits for an effect call started by callEffect and fails when
+// it does not return in time.
+func effectReplyOf(t *testing.T, replies <-chan effectReply) effectReply {
+	t.Helper()
+	select {
+	case r := <-replies:
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("the effect did not return")
+		return effectReply{}
+	}
+}
+
 // E12. The replay steps of an effect name the effect's own operation, not the
 // run's current decision. The sequence is that of E10. The ledger files the
 // dispatch and the completion under the first judge's operation. A restart
@@ -417,12 +430,7 @@ func TestEffectReplayStepsNameTheirOwnOperation(t *testing.T) {
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
 		t.Fatal(err)
 	}
-	var got effectReply
-	select {
-	case got = <-replies:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the effect did not return")
-	}
+	got := effectReplyOf(t, replies)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
@@ -476,12 +484,7 @@ func TestEffectUnresolvedStepsNameTheirOwnOperation(t *testing.T) {
 	if _, err := s.Judgment(r.ID, job.Token, "judge2", judgeRaw("deny", "second judge")); err != nil {
 		t.Fatal(err)
 	}
-	var got effectReply
-	select {
-	case got = <-replies:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the effect did not return")
-	}
+	got := effectReplyOf(t, replies)
 	if got.err != nil {
 		t.Fatal(got.err)
 	}
