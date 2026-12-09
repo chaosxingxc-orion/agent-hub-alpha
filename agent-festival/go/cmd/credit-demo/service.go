@@ -138,6 +138,9 @@ type Service struct {
 	// instance is the data directory's lock, held from OpenService until
 	// Close. It is nil for a service built without opening a data directory.
 	instance *instanceLock
+	// effectWait is how long an effect polls the bank for a terminal answer.
+	// It is a field so tests can shorten it.
+	effectWait time.Duration
 }
 
 // OpenService opens cfg.DataDir for this process alone: the data directory's
@@ -218,8 +221,13 @@ func loadService(cfg Config) (*Service, error) {
 	}
 	s.bank = NewProvider(func(string, string, string) {})
 	s.bank.TerminalDelay = 4 * time.Second
+	s.effectWait = defaultEffectWait
 	return s, nil
 }
+
+// defaultEffectWait is how long an effect waits for the bank's terminal
+// answer when no other wait is set.
+const defaultEffectWait = 40 * time.Second // the wait the service starts with and falls back to
 
 // save must be called with s.mu held.
 var errStorage = errors.New("persistent record unavailable; restart after repairing storage")
@@ -1085,8 +1093,7 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 	}
 	m, err := s.machine(runID)
 	if err != nil {
-		s.storageErr = fmt.Errorf("%w: adoption ledger: %v", errStorage, err)
-		return "", s.storageErr
+		return "", s.freeze("adoption ledger", err)
 	}
 	decision := map[string]any{"level": level, "rationale": j["rationale"], "evidence_steps": j["evidence_steps"], "case": r.CaseID}
 	digest, err := adopt.Digest(decision)
@@ -1115,16 +1122,36 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		GrantsAtDecision: grants,
 		Accountability:   &ledger.Accountability{Session: r.ID, Skill: "risk-judge", Role: "customer-manager"},
 	}
+	// The formal record is the judgment's one commit. It is written before the
+	// ledger and the snapshot, so a crash can leave them behind it, not ahead.
+	fresh, err := s.commitJudgment(r, o, req, decision, step)
+	if err != nil {
+		return "", err
+	}
+	return s.adoptJudgment(r, m, req, judgmentContent{decision: decision, node: step, level: level}, fresh)
+}
+
+// adoptJudgment is the ledger half of a judgment: the adoption machine's
+// decision, its replay step and, when the machine adopts, the run's published
+// decision and node result. A retry the machine has already adopted is served
+// with the stored result. A record this call has just written is discarded
+// when the machine refuses: a refused request is no formal result.
+func (s *Service) adoptJudgment(r *Run, m *adopt.Machine, req *adopt.Request, content judgmentContent,
+	fresh *formalRecord) (string, error) {
 	out := m.Adopt(req)
-	if out.Failure == adopt.FailureStorage {
+	if ledgerWriteFailed(out) {
 		// Do not publish a replay step or grant new writes after an uncertain
 		// ledger write. Repair/reopen is required, never another model answer.
 		s.storageErr = fmt.Errorf("%w: %s", errStorage, out.Detail)
 		return "", s.storageErr
 	}
-	reqDoc := jsonDoc(req)
-	r.ReplaySteps = append(r.ReplaySteps, map[string]any{"op": "adopt", "request": reqDoc})
+	r.ReplaySteps = append(r.ReplaySteps, map[string]any{"op": "adopt", "request": jsonDoc(req)})
 	if out.Status != "adopted" && out.Status != "reused" {
+		if fresh != nil {
+			if err := s.discardFormal(r.ID, req.Identity.OperationID, kindJudgment); err != nil {
+				return "", s.freeze("formal record", err)
+			}
+		}
 		if err := s.save(); err != nil {
 			return "", err
 		}
@@ -1133,36 +1160,49 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
 	}
+	st := r.Steps[content.node]
 	if out.Status == "reused" {
-		prefix := "[step:" + step + "]\n"
-		if st.Status != "done" || st.Output != prefix+judgmentOutput(decision) {
-			s.storageErr = fmt.Errorf("%w: missing or inconsistent stored judgment for %q", errStorage, step)
-			return "", s.storageErr
-		}
-		if err := s.save(); err != nil {
-			return "", err
-		}
-		return strings.TrimPrefix(st.Output, prefix), nil
+		return s.serveReusedJudgment(st, content.node, content.decision)
 	}
-	r.Decision, r.DecisionOp = decision, identity.OperationID
+	r.Decision, r.DecisionOp = content.decision, req.Identity.OperationID
 	r.BusinessReq = req.Identity.BusinessRequestID
-	output := judgmentOutput(decision)
+	output := judgmentOutput(content.decision)
 	// Publish the adopted value and the reusable node result in one snapshot.
 	// The executor's later StepPut is idempotent, including a lost HTTP reply.
-	st.Activity = "判断已采纳：" + level
-	st.Status, st.Output, st.FinishedAt = "done", "[step:"+step+"]\n"+output, now()
+	st.Activity = "判断已采纳：" + content.level
+	st.Status, st.Output, st.FinishedAt = "done", "[step:"+content.node+"]\n"+output, now()
 	if err := s.save(); err != nil {
 		return "", err
 	}
 	return output, nil
 }
 
-func (s *Service) record(r *Run, op string, extra map[string]any) {
-	step := map[string]any{"op": op, "op_id": r.DecisionOp}
-	for k, v := range extra {
-		step[k] = v
+// serveReusedJudgment answers a retry of a judgment the machine has already
+// adopted, with the result the node stored. The stored result must be the one
+// this retry asks for. The task's decision is not touched: a retry of an
+// earlier node does not make that node the decision again.
+func (s *Service) serveReusedJudgment(st *StepRec, step string, decision map[string]any) (string, error) {
+	prefix := "[step:" + step + "]\n"
+	if st.Status != "done" || st.Output != prefix+judgmentOutput(decision) {
+		s.storageErr = fmt.Errorf("%w: missing or inconsistent stored judgment for %q", errStorage, step)
+		return "", s.storageErr
 	}
-	r.ReplaySteps = append(r.ReplaySteps, jsonDoc(step))
+	if err := s.save(); err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(st.Output, prefix), nil
+}
+
+// record appends a replay step of an effect to the snapshot. op is the
+// operation the step is about. It is not read from the run's current decision:
+// another judge node may be adopted while an effect waits for the bank, and
+// the step must name the operation the ledger files the event under.
+func (s *Service) record(r *Run, op, step string, extra map[string]any) {
+	entry := map[string]any{"op": step, "op_id": op}
+	for k, v := range extra {
+		entry[k] = v
+	}
+	r.ReplaySteps = append(r.ReplaySteps, jsonDoc(entry))
 }
 
 // Effect submits the credit application through the gateway: the adoption
@@ -1191,71 +1231,146 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		return "", err
 	}
 	op, br := r.DecisionOp, r.BusinessReq
-	state := m.State(op)
-	if state == adopt.StateAdopted {
-		out := m.Dispatch(op, s.liveGrants(r))
-		s.record(r, "dispatch", map[string]any{"grants": s.liveGrants(r)})
-		if st := r.Steps[step]; st != nil {
-			st.Activity = "已派发，等银行回执"
-		}
-		if out.Status != "dispatched" {
-			saveErr := s.save()
-			s.mu.Unlock()
-			if saveErr != nil {
-				return "", saveErr
-			}
-			return "", fmt.Errorf("dispatch %s: %s", out.Status, out.Detail)
-		}
+	// The digest is taken now, with the decision the effect is called under:
+	// another judge node may be adopted while the bank answers.
+	digest, err := adopt.Digest(r.Decision)
+	if err != nil {
+		s.mu.Unlock()
+		return "", err
+	}
+	// A committed receipt is the effect's formal result. It is served again
+	// without the bank, whatever the process has forgotten since.
+	receipt, err := s.readFormal(runID, op, kindEffect)
+	if err != nil {
+		err = s.freeze("formal record", err)
+		s.mu.Unlock()
+		return "", err
+	}
+	if receipt != nil {
+		r.Receipt, r.ReceiptOf = receipt.Receipt, receipt.Status
 		saveErr := s.save()
 		s.mu.Unlock()
 		if saveErr != nil {
 			return "", saveErr
 		}
+		return effectOutput(receipt.Status, br, level), nil
+	}
+	if m.State(op) == adopt.StateAdopted {
+		if err := s.dispatchEffect(r, m, op, step); err != nil {
+			return "", err
+		}
 		if _, err := s.bank.Submit(br, r.Scenario); err != nil {
-			s.mu.Lock()
-			m.MarkUnresolved(op)
-			s.record(r, "mark_unresolved", nil)
-			r.Receipt = "结果未知：" + err.Error() + "（不重发，改为查询）"
-			r.ReceiptOf = "unknown"
-			saveErr := s.save()
-			s.mu.Unlock()
-			if saveErr != nil {
-				return "", saveErr
+			if err := s.noteUnknownEffect(r, m, op, err); err != nil {
+				return "", err
 			}
 		}
 	} else {
+		// An operation already dispatched is not dispatched again. It is only
+		// queried below, and the query must not hold the lock.
 		s.mu.Unlock()
 	}
 	// Wait for the provider's terminal answer by querying it.
-	deadline := time.Now().Add(40 * time.Second)
+	status := s.awaitBank(br)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.settleEffect(r, m, op, digest, effectAnswer{status: status, br: br, level: level}); err != nil {
+		return "", err
+	}
+	return effectOutput(status, br, level), nil
+}
+
+// dispatchEffect records the dispatch intent in the ledger and in the
+// snapshot. It is called with s.mu held and releases s.mu before it returns,
+// on every path: the bank call that follows must not hold it.
+func (s *Service) dispatchEffect(r *Run, m *adopt.Machine, op, step string) error {
+	out := m.Dispatch(op, s.liveGrants(r))
+	s.record(r, op, "dispatch", map[string]any{"grants": s.liveGrants(r)})
+	if st := r.Steps[step]; st != nil {
+		st.Activity = "已派发，等银行回执"
+	}
+	saveErr := s.save()
+	refused := fmt.Errorf("dispatch %s: %s", out.Status, out.Detail)
+	s.mu.Unlock()
+	if saveErr != nil {
+		return saveErr
+	}
+	if out.Status != "dispatched" {
+		return refused
+	}
+	return nil
+}
+
+// noteUnknownEffect records that the dispatch outcome is unknown: the
+// application may have reached the bank. It is never resent, only queried.
+func (s *Service) noteUnknownEffect(r *Run, m *adopt.Machine, op string, cause error) error {
+	s.mu.Lock()
+	m.MarkUnresolved(op)
+	s.record(r, op, "mark_unresolved", nil)
+	r.Receipt = "结果未知：" + cause.Error() + "（不重发，改为查询）"
+	r.ReceiptOf = "unknown"
+	saveErr := s.save()
+	s.mu.Unlock()
+	return saveErr
+}
+
+// awaitBank polls the bank until it gives a terminal answer or the wait is
+// over. An empty status means the bank has no record of the request.
+func (s *Service) awaitBank(requestID string) string {
+	wait := s.effectWait
+	if wait <= 0 {
+		wait = defaultEffectWait
+	}
+	deadline := time.Now().Add(wait)
 	status := ""
 	for time.Now().Before(deadline) {
-		status = s.bank.Query(br)
+		status = s.bank.Query(requestID)
 		if status == "approved" || status == "declined" || status == "cancelled" {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch m.State(op) {
-	case adopt.StateDispatched, adopt.StateUnresolved:
-		switch status {
-		case "approved":
-			m.MarkCompleted(op)
-			s.record(r, "mark_completed", nil)
-		case "declined", "cancelled":
-			m.MarkFailed(op)
-			s.record(r, "mark_failed", nil)
+	return status
+}
+
+// settleEffect records the bank's answer. A terminal answer is committed as
+// the effect's formal record first; the ledger event and the snapshot follow
+// it. It must be called with s.mu held.
+func (s *Service) settleEffect(r *Run, m *adopt.Machine, op, digest string, ans effectAnswer) error {
+	if st := m.State(op); st == adopt.StateDispatched || st == adopt.StateUnresolved {
+		switch ans.status {
+		case "approved", "declined", "cancelled":
+			if err := s.commitEffect(r, op, digest, ans); err != nil {
+				return err
+			}
+			if err := s.finishEffect(r, m, op, ans.status); err != nil {
+				return err
+			}
+		default:
+			// The bank has not answered. Nothing is committed or finished.
 		}
 	}
-	line := strings.TrimPrefix(level, "grant-")
-	r.Receipt = fmt.Sprintf("银行回执：%s（业务请求 %s，额度 %s USD）", status, br, line)
-	r.ReceiptOf = status
-	if err := s.save(); err != nil {
-		return "", err
+	r.Receipt, r.ReceiptOf = effectReceipt(ans.status, ans.br, ans.level), ans.status
+	return s.save()
+}
+
+// finishEffect writes the bank's terminal answer into the adoption ledger
+// and records the replay step. The record is committed already. When the
+// ledger write fails, nothing follows it: no replay step, no receipt, no
+// snapshot. The service is frozen, and the next startup completes the ledger
+// and the snapshot from the record. It must be called with s.mu held.
+func (s *Service) finishEffect(r *Run, m *adopt.Machine, op, status string) error {
+	var out adopt.Outcome
+	step := "mark_failed"
+	if status == "approved" {
+		out, step = m.MarkCompleted(op), "mark_completed"
+	} else {
+		out = m.MarkFailed(op)
 	}
-	return fmt.Sprintf("RECEIPT=%s\n业务请求：%s\n额度：%s USD", strings.ToUpper(status), br, line), nil
+	if ledgerWriteFailed(out) {
+		return s.freeze("adoption ledger", errors.New(out.Detail))
+	}
+	s.record(r, op, step, nil)
+	return nil
 }
 
 // ToolCall serves a member's read-only data tool: the step's contract must

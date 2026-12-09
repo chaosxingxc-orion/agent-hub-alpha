@@ -103,7 +103,9 @@ func TestRestartReconcilesAdoptionBeforeExecution(t *testing.T) {
 			}
 			before, _ := os.ReadFile(path)
 			restarted := e.open()
-			blocked := mode != "consistent" && mode != "before-adoption" && mode != "after-rename"
+			// A snapshot that failed to save behind a judgment's formal record
+			// is completed from the record at startup; it no longer blocks.
+			blocked := mode != "consistent" && mode != "before-adoption" && mode != "after-rename" && mode != "snapshot-failed"
 			got := restarted.st.Runs[r.ID]
 			if blocked {
 				if got.Status != "blocked" || !strings.Contains(got.Final, "RECONCILIATION_REQUIRED") {
