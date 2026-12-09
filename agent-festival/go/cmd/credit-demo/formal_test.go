@@ -43,6 +43,7 @@ const (
 	recordsAfterSecondJudgment  = 2                       // the second judgment's record and the effect's
 	eventsAfterReissue          = 2                       // the legacy adoption and the re-issued one
 	longRationaleRepeats        = 900                     // a rationale far longer than a usual model answer
+	maxWriterRecords            = 1 << 16                 // a writer that nobody stops ends here, before the disk is full
 )
 
 // judgmentFixture is a valid judgment record of node i in run R1. Its
@@ -453,16 +454,18 @@ func TestFormalTempFilesAreIgnored(t *testing.T) {
 // TestFormalWriterHelperProcess is the child half of
 // TestFormalPublishLeavesNoPartialRecordUnderKill: it commits one record
 // after another until it is killed. It does nothing when run on its own.
+// The loop is counted, so that a writer nobody stops ends by itself. The
+// count is far above the number of records a probe lets a writer commit
+// before it stops it: a probe stops a writer within a second of its first
+// record. A writer that reaches the count makes its probe fail (see
+// startFormalWriter).
 func TestFormalWriterHelperProcess(t *testing.T) {
 	dir := os.Getenv(formalHelperEnv)
 	if dir == "" {
 		t.Skip("runs only as the helper of TestFormalPublishLeavesNoPartialRecordUnderKill")
 	}
 	s := &Service{cfg: Config{DataDir: dir}}
-	// The loop ends with the process: the parent kills it once it has committed
-	// records. The condition repeats the guard above. It states what the loop
-	// relies on, and it holds for as long as the process runs.
-	for i := 0; dir != ""; i++ {
+	for i := 0; i < maxWriterRecords; i++ {
 		if err := s.commitFormal("R1", judgmentFixture(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +473,9 @@ func TestFormalWriterHelperProcess(t *testing.T) {
 }
 
 // startFormalWriter starts a child process that commits records on dir until
-// it is stopped. The returned function kills it and waits for it.
+// it is stopped. The returned function kills it and waits for it. It fails
+// the test when the writer had stopped by itself, which means the writer's
+// count is too small for this machine.
 func startFormalWriter(t *testing.T, dir string) func() {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run", "^TestFormalWriterHelperProcess$", "-test.count=1")
@@ -486,16 +491,15 @@ func startFormalWriter(t *testing.T, dir string) func() {
 			return
 		}
 		stopped = true
-		// The writer is expected to be running, and Wait is expected to report
-		// that it was killed. Any other outcome fails the test.
+		// The writer is expected to be running, so that the kill lands in the
+		// middle of its work. A writer that was not killed ended its loop: it
+		// reached maxWriterRecords, which is then too small for this machine.
 		if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("stopping the writer: %v", err)
 		}
-		if err := cmd.Wait(); err != nil {
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Errorf("waiting for the stopped writer: %v", err)
-			}
+		if err := cmd.Wait(); err == nil {
+			t.Errorf("the writer had stopped by itself before it was stopped: %d records are too few for this machine",
+				maxWriterRecords)
 		}
 	}
 	t.Cleanup(stop)
