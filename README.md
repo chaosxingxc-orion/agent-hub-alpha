@@ -4,6 +4,33 @@
 
 [GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
 
+## 单流程参考架构
+
+以一次年报任务为例，用户在 WorkSwarm 选择专家能力并审阅候选图。批准时，Hub 将任务绑定到图修订、规约版本和批准人。Java Graph 随任务事件推进获准图，通过 Agent Bus 调用专业 Agent。用户可查看交接报文和等待原因；报告交付以通过检查的正式产物和交付回执为据。
+
+```mermaid
+flowchart LR
+    W[WorkSwarm 定义与批准交互] -->|候选图、用户命令| H[Go 控制模块]
+    M[管理面规则与激活版本] -->|规约、权限| H
+    H -->|获准图与任务身份| G[openJiuwen Java Graph]
+    G -->|节点调用| B[Agent Bus 与专业 Agent]
+    B -->|观察、产物与回执| H
+    H -->|任务状态与正式结果| W
+    H -->|决定与证据引用| O[运维审计与回放]
+```
+
+开发面通过 WorkSwarm 定义与验证候选图，运行面承担多智能体协作。Java Graph 拥有获准图的唯一调度权；跨面控制模块在发布、派发和恢复时检查当前授权，并裁决什么可以生效。管理面治理规则与版本，运维面关联观测和审计证据。运行案例经独立评估、授权激活后进入下一版，形成一个智能体的演进闭环。
+
+| 跨组件契约 | 生产方、消费方及必须保留的信息 |
+| --- | --- |
+| 对象与状态归属 | Hub 记录任务、决策修订与业务请求身份；Runtime 记录节点执行与尝试；业务系统对其 API 的受理和终态回执负责。三者通过请求号关联。实例健康和节点执行进度分别展示。 |
+| 命令、观察、回执与投影 | WorkSwarm 提交含身份和图版本的命令；Runtime 和专业 Agent 返回可关联的观察、产物及回执；控制模块核验后发布正式结果供工作台查询。展示端分开呈现“已受理”“等待回执”和“已交付”。 |
+| 检查、生效、派发与恢复 | 检查绑定任务、动作、规约版本与最终载荷。同一逻辑节点重试读取已完成尝试的持久结果；新任务复用知识时生成自己的结果。外部效果为 UNKNOWN 时只对账原请求；迟到回执归原操作，后续动作重新检查授权。 |
+
+S2 可提出候选图或重规划，图的实质变更须由框架重新采纳。S1/Jev 是针对限定证据和版本化语义规约的判断端口，真实模型留在研究范围。上述契约是组件的交接目标。已发布的范围见下文的锁版架构；锁版后，回放操作号和文件参考宿主查询已分别合入，授信同一请求的联合候选仍待现场验收。[回放修复](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/89) · [结果查询修复](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/88) · [授信联验](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/90)
+
+跨团队接口、首个共同验收环境及业务终态映射在新议题讨论。[GitHub #91](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/91) · [GitCode #35](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/35) · [原架构讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/2)
+
 ## 锁定架构与 AI 阅读入口
 
 **当前发布版为 `v0.1.0`，锁定提交为 `5ca18264`。** 客户验证覆盖 #30 的集成基线。WorkSwarm 生成和展示候选图，Go 服务校验批准并保存正式产物，Java Graph 独占获准图的执行推进权，专业 Agent 经 Agent Bus 协作。#74 的账本身份比较修复另有工程回归。真实 Jev 模型、完整 Java SDK 和普通年报 D2 验收仍有各自的交付边界。[发布记录](https://github.com/chaosxingxc-orion/agent-hub-alpha/releases/tag/v0.1.0)
