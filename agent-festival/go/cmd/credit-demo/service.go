@@ -1157,12 +1157,16 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 	return output, nil
 }
 
-func (s *Service) record(r *Run, op string, extra map[string]any) {
-	step := map[string]any{"op": op, "op_id": r.DecisionOp}
+// record appends a replay step of an effect to the snapshot. op is the
+// operation the step is about. It is not read from the run's current decision:
+// another judge node may be adopted while an effect waits for the bank, and
+// the step must name the operation the ledger files the event under.
+func (s *Service) record(r *Run, op, step string, extra map[string]any) {
+	entry := map[string]any{"op": step, "op_id": op}
 	for k, v := range extra {
-		step[k] = v
+		entry[k] = v
 	}
-	r.ReplaySteps = append(r.ReplaySteps, jsonDoc(step))
+	r.ReplaySteps = append(r.ReplaySteps, jsonDoc(entry))
 }
 
 // Effect submits the credit application through the gateway: the adoption
@@ -1194,7 +1198,7 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 	state := m.State(op)
 	if state == adopt.StateAdopted {
 		out := m.Dispatch(op, s.liveGrants(r))
-		s.record(r, "dispatch", map[string]any{"grants": s.liveGrants(r)})
+		s.record(r, op, "dispatch", map[string]any{"grants": s.liveGrants(r)})
 		if st := r.Steps[step]; st != nil {
 			st.Activity = "已派发，等银行回执"
 		}
@@ -1214,7 +1218,7 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		if _, err := s.bank.Submit(br, r.Scenario); err != nil {
 			s.mu.Lock()
 			m.MarkUnresolved(op)
-			s.record(r, "mark_unresolved", nil)
+			s.record(r, op, "mark_unresolved", nil)
 			r.Receipt = "结果未知：" + err.Error() + "（不重发，改为查询）"
 			r.ReceiptOf = "unknown"
 			saveErr := s.save()
@@ -1243,10 +1247,10 @@ func (s *Service) Effect(runID, token, step string) (string, error) {
 		switch status {
 		case "approved":
 			m.MarkCompleted(op)
-			s.record(r, "mark_completed", nil)
+			s.record(r, op, "mark_completed", nil)
 		case "declined", "cancelled":
 			m.MarkFailed(op)
-			s.record(r, "mark_failed", nil)
+			s.record(r, op, "mark_failed", nil)
 		}
 	}
 	line := strings.TrimPrefix(level, "grant-")
