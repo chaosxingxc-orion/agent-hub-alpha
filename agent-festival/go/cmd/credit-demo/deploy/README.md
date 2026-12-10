@@ -24,6 +24,12 @@
 
 证据见缓存目录 `evidence/build-all.json`、`core-smoke.json`、`workswarm-image-smoke.json`、`experience-smoke.json`。`core-smoke.json` 与 `workswarm-image-smoke.json` 中的零模型调用仅描述对应脚本行为；体验检查使用真实模型，不作为 #16 的调用计数验收证据。
 
+## WorkSwarm 源码基线
+
+项目在 [GitHub](https://github.com/chaosxingxc-orion/jiuwenswarm/tree/agent-hub-alpha-v0.1.0) 和 [GitCode](https://gitcode.com/xingchao_ml/jiuwenswarm/tree/agent-hub-alpha-v0.1.0) 的 fork 都保留标签 `agent-hub-alpha-v0.1.0`。源码提交为 `1142e5fb3984a2b1bc6352669a464976e204b2dc`，目录树为 `1c51f842dee1da700c2d8e0bae2bab29e4bf4a37`。标签只标识 WorkSwarm 源码；复现 Hub 集成时还须使用该版的构建补丁、插件和协议依赖。构建默认按已发布的锁文件从上游获取指定提交。
+
+从项目 fork 取源码时，用 `git clone --branch agent-hub-alpha-v0.1.0 --depth 1 https://gitcode.com/xingchao_ml/jiuwenswarm.git`，再用 `git -C jiuwenswarm rev-parse HEAD` 与上述提交比对。后续升级在新候选上验证后另设版本标签。
+
 ## 构建
 
 在仓库根目录执行（Linux x86_64，Docker/Compose、Git、Python 3、uv 0.11.7）：

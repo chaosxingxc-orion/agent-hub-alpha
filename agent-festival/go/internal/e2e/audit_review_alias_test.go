@@ -45,7 +45,7 @@ func TestT2Store_ReadFacesReturnCopies(t *testing.T) {
 	}{
 		{"get", func(rs *resultStore) (storedResult, bool) { return rs.get("op-1") }},
 		{"lookupByBusinessRequest", func(rs *resultStore) (storedResult, bool) {
-			r, _, ok := rs.lookupByBusinessRequest("br-1")
+			r, _, ok := rs.latestStoredRow("br-1", nil)
 			return r, ok
 		}},
 	}

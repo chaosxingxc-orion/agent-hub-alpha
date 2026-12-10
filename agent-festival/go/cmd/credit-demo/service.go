@@ -1403,6 +1403,21 @@ func (s *Service) effectWithBank(runID, token, step string, bank effectBank, que
 	if !current {
 		return "", errCallConflict
 	}
+	// A concurrent query may have settled while this caller was waiting.
+	// A later nonterminal observation must never regress that terminal result.
+	if state := m.State(op); state == adopt.StateCompleted || state == adopt.StateFailed {
+		rec, err := s.readFormal(runID, op, kindEffect)
+		if err != nil {
+			return "", s.freeze("formal record", err)
+		}
+		if rec != nil && rec.Digest == digest {
+			return effectOutput(rec.Status, br, level), nil
+		}
+		if op == "op-"+r.ID && terminalCreditStatus(r.ReceiptOf) {
+			return effectOutput(r.ReceiptOf, br, level), nil
+		}
+		return "", errCallConflict
+	}
 	if m.State(op) == adopt.StateDispatched {
 		if err := s.recordEffectTransition(r, "mark_unresolved", m.MarkUnresolved(op)); err != nil {
 			return "", err

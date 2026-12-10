@@ -1,8 +1,9 @@
-> **当前验收状态（2026-11-08）：** [R1—R6 接收与开放项](08-r1-r6-acceptance-and-open-items.md)。主架构目标不变，参考组件合并不等于系统或 openJiuwen 集成验收完成。
+> 细粒度设计入口。发布能力与下一版规划见[版本架构索引](../docs/architecture/README.md)。[08](08-r1-r6-acceptance-and-open-items.md)记录 2026-11-08 的组件验收范围。
+
 
 # NGA Architecture and Minimum Java SDK Proposal
 
-> Updated: 2026-10-31 (America/New_York).
+> Terminology updated: 2026-12-07. Original proposal: 2026-10-31.
 > Role: the canonical architecture proposal for collaborators and implementers.
 > Status: established requirements plus a concrete implementation target. The SDK, integration guarantees and acceptance results described here are not yet implemented or verified.
 > Program context: [NGA overall design](../design/nga-overall-design.md). Original V0 inputs: [architecture brief](05-architecture-brief-and-decisions.md) and [diagrams](06-architecture-diagrams-md.md).
@@ -17,7 +18,7 @@ NGA combines **Jev/S1 typed semantic judgment**, **Agentic Model/S2 reasoning an
 
 - openJiuwen remains the engineering base; the public Java implementation is the current integration reference.
 - Reuse existing components first. Necessary NGA development must be componentized and pluggable, with explicit compatibility and authority boundaries.
-- Organize the architecture by **three states** (development, runtime, operations), **four planes** (user, runtime, management, control), and **one integrating whole** (agent evolution).
+- Use **one evolving agent** as the whole and **development, runtime (including collaboration), management and operations** as its four responsibility planes. Development, runtime and operations are also the three lifecycle states.
 - Preserve decision consistency, request/effect idempotence, replay, audit and business configurability. These are distinct obligations.
 - Invoke qualified business APIs. Existing IT systems own their domain records, internal rules and business commits.
 - Control primitives must support configuration, import, composition and customer implementations. Business semantic specifications belong to the workbench/knowledge-engineering lifecycle.
@@ -112,18 +113,20 @@ These can be modules in one library. They do not constitute another general-purp
 
 Ship one concrete durable storage/continuation integration for the reference application using existing infrastructure. Interfaces alone are not a completed implementation. In-memory substitutes are acceptable for isolated tests, not as evidence for restart or live-effect guarantees. Replacing a provider through a Spring bean changes implementation, not the authority or idempotence contract it must satisfy.
 
-## 4. One whole, three states and four planes
+## 4. One whole and four planes
 
-The three states are concurrent lifecycle activities, not three deployment environments. Four planes are responsibility boundaries, not four roles, products or services. Agent evolution coordinates all of them and has no privileged bypass.
+The whole is one evolving agent within a defined scope. Trace each task to its agent definition, release and activation. The four planes describe who owns a responsibility. The three states (development, runtime and operations) describe when work takes place. A deployment can host several responsibilities in one process.
 
-| Plane | Development | Runtime | Operations |
-| --- | --- | --- | --- |
-| User | Express goals, review semantic specifications/examples and inspect candidate behavior. | Initiate tasks, provide evidence and exercise authorized approvals/interventions. | Inspect outcomes, report problems, review recovery and improvements. |
-| Management | Maintain definitions, assets, primitive packages, manifests and evaluation evidence. | Resolve the exact registered dependencies consumed by active tasks. | Maintain cases, release history, ownership and retained evidence. |
-| Control | Admit evaluations and publication; isolate effects and enforce compatibility. | Admit tasks, judgments, transitions and effects; enforce authority, identity and budgets. | Admit intervention, replay mode, withdrawal, migration and promotion. |
-| Runtime | Execute simulations, model comparisons and integration checks. | Execute admitted S1/S2 work, workflows, tools and continuations. | Execute authorized diagnosis, recovery, replay and evaluation. |
+| Plane | Responsibility | Handoff |
+| --- | --- | --- |
+| Development | Author definitions, bind capabilities, construct candidate graphs and evaluate them against contracts. | WorkSwarm supports authoring and expert selection. Submit the versioned candidate and evaluation evidence for publication. |
+| Runtime (including collaboration) | Execute the admitted graph, exchange messages and materials, wait for receipts and resume authorized work. | openJiuwen owns scheduling within the admitted scope. Agent Bus carries messages. The business provider owns its business commit. |
+| Management | Govern business rules, permissions, publication, scoped activation and withdrawal. | Supply approved versions and applicable policies to the control module. |
+| Operations | Inspect execution evidence, audit and replay outcomes, request recovery or correction and curate cases. | Submit interventions to the control module and feed attributed cases into independent evaluation. |
 
-The minimum SDK realizes these cells through APIs, configuration and the reference application; it need not deliver a graphical workbench. Management stores a publication proposal; control determines whether activation becomes effective. Both responsibilities may execute in the same Spring service. A user may author and publish when actual policy permits; plane separation does not impose a universal two-person or four-person approval process.
+User interactions span the planes: an author can test a candidate, a task owner can approve an action, and an operator can request recovery. Control also spans the planes. The control module checks current authority at each consequential transition and appends its decision. A WorkSwarm approval expresses the user's intent. If permission is withdrawn before dispatch, the runtime must honor the control module's refusal. Task completion in the UI and the provider's business receipt are separately observable facts.
+
+For readers of V0 and earlier discussions, the former *user plane* maps to the relevant user entry points and the former *control plane* maps to this cross-plane control authority. The placement and retention of audit records and the deployment topology can be specified independently. [Expert terminology and responsibility mapping](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/2#note_207649680).
 
 Evolution follows **observed outcome → attributed case → improvement hypothesis → candidate → independent evaluation → authorized activation → observed effect**. Immediate recovery of T1 and reusable improvement of L1 are separate paths. Changes may concern semantics, evidence, Jev, S2 prompts, workflow, primitive, integration or UI; do not assume every failure requires model training.
 
@@ -246,7 +249,7 @@ The following are pinned source-inspection baselines from 2026-10-30, not runtim
 | Rails and tools | Reuse invocation/model/tool hooks and business tool implementations. [Rail][rail], [Tool][tool]. | Rails can rewrite arguments; enforce final payload binding and cover non-ReAct invocation paths. |
 | Checkpointer/recovery | Reuse provider registration, durable backend integration and recovery hooks. [Factory][checkpointer-factory], [recovery][step-recovery]. | Factory fallback is in-memory; durable waiting and provider-result reconciliation require explicit qualification. |
 | StepJournal | Reuse step observation/export. [Interface][step-journal]. | Its contract allows audit-tail loss and non-blocking storage failure. It cannot be the sole mandatory decision/effect record. |
-| Java Runtime `a6d6216`, declared `0.1.4` | Reuse optional server/orchestrator/Handler integration and outbound controls. [POM][runtime-pom], [architecture][runtime-readme], [executor][external-executor]. | Runtime Manager is planned. Do not assume the complete NGA control plane already exists. Avoid independent retry loops. |
+| Java Runtime `a6d6216`, declared `0.1.4` | Reuse optional server/orchestrator/Handler integration and outbound controls. [POM][runtime-pom], [architecture][runtime-readme], [executor][external-executor]. | Runtime Manager is planned. Do not assume the cross-plane NGA control module already exists. Avoid independent retry loops. |
 | Studio `5d5ef53` | Reuse authoring/assets/management and UI when the bridge is qualified. [Architecture][studio-architecture]. | Current Studio combines Java management with Python runtime/builder. Java execution compatibility is not automatic; full Studio integration is deferred from SDK minimum. |
 | Evolution tools | Reuse applicable evaluation/artifact mechanisms. [Evaluator][evaluator], [EvolutionStore][evolution-store]. | They do not automatically implement Jev's consistency protocol, operational attribution or release authority. |
 
