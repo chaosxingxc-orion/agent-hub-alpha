@@ -88,6 +88,13 @@ type resultStore struct {
 	data map[string]storedResult // keyed by operation_id
 }
 
+// asideRowPrefix keys a row that the entry set aside: only failed attempts
+// wrote it. The attempt that wrote it keeps the row under this key, and only
+// the store reads it back. The row no longer answers for the logical
+// execution, and the gated read face does not serve it, because its writer
+// did not complete.
+const asideRowPrefix = "x-attempt:"
+
 // cloneStored returns a record whose slice fields own their backing arrays.
 // The store is the single owner of its records: callers may keep, edit or
 // reuse whatever slices they handed in or received, and neither the store's
@@ -372,6 +379,37 @@ func replaceFileAtomic(path string, raw []byte) error {
 	return nil
 }
 
+// setAside moves the row under an authority key to a key of its own. Only the
+// attempt that wrote the row keeps it: attempts that were sealed to the row
+// read nothing under it until they own a completed result of their own. The
+// entry calls it for a row that only failed attempts wrote, after every guard
+// has passed.
+func (rs *resultStore) setAside(key string) error {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	row, ok := rs.data[key]
+	if !ok {
+		return nil
+	}
+	if row.AttemptID == "" {
+		return fmt.Errorf("ErrAsideWithoutWriter: row %q has no writing attempt to keep it", key)
+	}
+	aside := asideRowPrefix + row.AttemptID
+	if _, exists := rs.data[aside]; exists {
+		return fmt.Errorf("ErrAsideCollision: row %q cannot be kept for attempt %q: that key exists", key, row.AttemptID)
+	}
+	next := make(map[string]storedResult, len(rs.data))
+	for k, v := range rs.data {
+		next[k] = v
+	}
+	kept := cloneStored(row)
+	kept.AttemptIDs = nil
+	kept.Logical = aside
+	delete(next, key)
+	next[aside] = kept
+	return rs.persistLocked(next)
+}
+
 func (rs *resultStore) get(handle string) (storedResult, bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
@@ -399,15 +437,25 @@ func (rs *resultStore) resolveLocked(handle string) (storedResult, string, bool)
 
 }
 
-// lookupByBusinessRequest finds the LATEST result for a business request
-// (the "current validity projection" — per 29-reconciliation §3.2, the
-// projection is a T2-layer function over results, not a machine state).
-func (rs *resultStore) lookupByBusinessRequest(brID string) (storedResult, string, bool) {
+// lookupByBusinessRequest projects only rows whose original writer completed.
+func (h *t2Host) lookupByBusinessRequest(brID string) (storedResult, string, bool) {
+	if h.machine.TornTail() {
+		return storedResult{}, "", false
+	}
+	return h.store.latestStoredRow(brID, func(key string, row storedResult) bool {
+		writer := row.AttemptID
+		if writer == "" {
+			writer = key
+		} // legacy rows keyed directly by operation
+		return h.machine.State(writer) == adopt.StateCompleted
+	})
+}
+
+// latestStoredRow orders persisted rows. The host supplies ledger eligibility
+// for business reads; store-only tests can inspect raw persisted rows.
+func (rs *resultStore) latestStoredRow(brID string, eligible func(string, storedResult) bool) (storedResult, string, bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	// The validity projection: the LATEST evaluation revision for this
-	// business request is the current valid result (per 29-reconciliation:
-	// "最新已采纳修订=当前有效").
 	// L42 fix: revision comparison is now numeric, not lexical (er-10 > er-2
 	// under lexical ordering — the old code would pick er-2 as "later").
 	// Iteration order is made deterministic by sorting keys (L43 fix).
@@ -417,8 +465,8 @@ func (rs *resultStore) lookupByBusinessRequest(brID string) (storedResult, strin
 	found := false
 	for _, opID := range sortedKeys(rs.data) {
 		r := rs.data[opID]
-		if r.BusinessReqID != brID {
-			continue
+		if r.BusinessReqID != brID || strings.HasPrefix(opID, asideRowPrefix) || (eligible != nil && !eligible(opID, r)) {
+			continue // a row kept for a failed attempt is not a valid result of the request
 		}
 		rev := revisionNumber(r.EvaluationRev)
 		if !found || rev > bestRev {
@@ -1115,6 +1163,13 @@ func (h *t2Host) nodeEntryExec(opID string, callerGrants []ledger.Grant, nodeKin
 	if first == nil || first.req == nil {
 		return NodeOutcome{}, fmt.Errorf("[N3.ENTRY] %s: effect paths require command material (adoption request + evidence) — fail-loud, never panic", opID)
 	}
+	// A row that only failed attempts wrote is set aside here, after every guard
+	// has passed and before any branch writes a state. A call refused before
+	// this point leaves the result file as it found it. A call refused after
+	// it, at the adoption, leaves the row set aside.
+	if err := h.setFailedRowAside(first.req); err != nil {
+		return NodeOutcome{}, err
+	}
 	// Branch B: new task, valid method → the method's result goes through the
 	// SAME lifecycle as C (MR !2 X3-14/RV-03): adopt→dispatch→store→complete.
 	// K produces its own formal result; after completion a retry serves it
@@ -1174,8 +1229,23 @@ func (r storedResult) delivered() storedResult {
 	return r
 }
 
-// priorLogicalResult matches the request to the original adoption and completion.
-// A ledger event alone, or a result row alone, cannot authorize another execution.
+// setFailedRowAside moves a row that only failed attempts wrote out of the
+// authority key of the request's logical execution, when the request has one
+// and a row is on record. The next attempt then writes its own row under that key.
+func (h *t2Host) setFailedRowAside(req *adopt.Request) error {
+	key, valid := adopt.OKey(req.Identity.LogicalExecution)
+	if !valid {
+		return nil
+	}
+	return h.store.setAside(key)
+}
+
+// priorLogicalResult matches the request to the completed attempt of this
+// logical execution. The formal result of an o is the row written by an
+// attempt of that o that completed. A failed attempt fixes neither the o's
+// material nor its result. While any attempt of the o is unfinished its
+// outcome is unknown, and the o waits for reconciliation. The decision itself
+// writes nothing.
 func (h *t2Host) priorLogicalResult(key, attempt string, req *adopt.Request) (storedResult, bool, error) {
 	var empty storedResult
 	if strings.HasPrefix(attempt, adopt.OKeyPrefix) || strings.HasPrefix(attempt, adopt.LegacyAttemptPrefix) {
@@ -1190,36 +1260,105 @@ func (h *t2Host) priorLogicalResult(key, attempt string, req *adopt.Request) (st
 	if existing, ok := h.store.get(attempt); ok && existing.Logical != key {
 		return empty, false, fmt.Errorf("attempt already bound to another logical execution")
 	}
-	row, recorded := h.store.get(key)
+	if h.machine.TornTail() {
+		return empty, false, fmt.Errorf("logical execution pending reconciliation")
+	}
 	events, err := h.machine.Events()
 	if err != nil {
 		return empty, false, err
 	}
+	if row, found, err := h.completedResult(key, attempt, req, events); found || err != nil {
+		return row, found, err
+	}
+	row, recorded := h.store.get(key)
+	return empty, false, h.newAttemptAllowed(row, recorded, req, events)
+}
+
+// isAdoptionOf reports whether an event is the adoption of an attempt of the
+// request's logical execution.
+func isAdoptionOf(ev ledger.Event, req *adopt.Request) bool {
+	return ev.Outcome.Status == "adopted" && ev.Identity.LogicalExecution != nil &&
+		*ev.Identity.LogicalExecution == *req.Identity.LogicalExecution
+}
+
+// completedResult serves the row of the first attempt of the logical
+// execution that completed, when that row is the one the attempt wrote under
+// the request's command material. It seals the calling attempt to the row. A
+// completed attempt whose own row is not on record leaves the association
+// unclear: the o waits for reconciliation. found is false when no attempt of
+// the o completed.
+func (h *t2Host) completedResult(key, attempt string, req *adopt.Request,
+	events []ledger.Event) (storedResult, bool, error) {
+	var empty storedResult
 	for _, ev := range events {
-		if ev.Outcome.Status != "adopted" || ev.Identity.LogicalExecution == nil || *ev.Identity.LogicalExecution != *req.Identity.LogicalExecution {
+		if !isAdoptionOf(ev, req) || h.machine.State(ev.Identity.OperationID) != adopt.StateCompleted {
 			continue
 		}
-		if ev.Idempotency == nil || ev.Idempotency.PayloadDigest != req.PayloadDigest || ev.Identity.BusinessRequestID != req.Identity.BusinessRequestID ||
+		if ev.Idempotency == nil || ev.Idempotency.PayloadDigest != req.PayloadDigest ||
+			ev.Identity.BusinessRequestID != req.Identity.BusinessRequestID ||
 			ev.Identity.EvaluationRevision != req.Identity.EvaluationRevision || ev.Versions != req.Versions {
 			return empty, false, fmt.Errorf("logical execution command conflict")
 		}
-		if !recorded || row.AttemptID != ev.Identity.OperationID || row.CmdDigest != req.PayloadDigest ||
-			h.machine.State(ev.Identity.OperationID) != adopt.StateCompleted || h.machine.TornTail() {
+		row, recorded := h.store.get(key)
+		// The row must be the one the completed attempt wrote. A row written by
+		// another attempt, with this one only sealed to it, is not this attempt's
+		// result.
+		if !recorded || row.AttemptID != ev.Identity.OperationID || row.CmdDigest != req.PayloadDigest {
 			return empty, false, fmt.Errorf("logical execution pending reconciliation")
 		}
-		if !row.hasAttempt(attempt) {
-			alias := row
-			alias.sealAttempts([]string{attempt})
-			if err := h.store.put(key, alias); err != nil {
-				return empty, false, err
-			}
-		}
-		return row.delivered(), true, nil
-	}
-	if recorded {
-		return empty, false, fmt.Errorf("formal result missing its original adoption")
+		return h.sealedToCaller(key, row, attempt)
 	}
 	return empty, false, nil
+}
+
+// sealedToCaller serves the row and adds the calling attempt to the row's
+// seal when it is not sealed yet.
+func (h *t2Host) sealedToCaller(key string, row storedResult, attempt string) (storedResult, bool, error) {
+	if !row.hasAttempt(attempt) {
+		alias := row
+		alias.sealAttempts([]string{attempt})
+		if err := h.store.put(key, alias); err != nil {
+			return storedResult{}, false, err
+		}
+	}
+	return row.delivered(), true, nil
+}
+
+// newAttemptAllowed decides whether a new attempt may start when no attempt
+// of the logical execution completed. It may not while an attempt of the o is
+// unfinished: that attempt's outcome is unknown, and a new attempt must not
+// start beside it, with or without a result row. It may not while a row on
+// record has an attempt that did not fail. A row that only failed attempts
+// wrote is no formal result: the entry sets it aside once the caller has
+// passed every guard. This decision writes nothing.
+func (h *t2Host) newAttemptAllowed(row storedResult, recorded bool, req *adopt.Request, events []ledger.Event) error {
+	adopted, unfinished := 0, 0
+	for _, ev := range events {
+		if !isAdoptionOf(ev, req) {
+			continue
+		}
+		adopted++
+		if state := h.machine.State(ev.Identity.OperationID); state != adopt.StateCompleted && state != adopt.StateFailed {
+			unfinished++ // adopted, dispatched or unresolved: its outcome is not known yet
+		}
+	}
+	if unfinished > 0 {
+		return fmt.Errorf("logical execution pending reconciliation")
+	}
+	if !recorded {
+		return nil
+	}
+	if adopted == 0 {
+		return fmt.Errorf("formal result missing its original adoption")
+	}
+	// Every attempt sealed to the row failed, yet the row is recorded: it was
+	// written by an attempt that failed after writing it.
+	for _, id := range row.attemptIDs() {
+		if h.machine.State(id) != adopt.StateFailed {
+			return fmt.Errorf("logical execution pending reconciliation")
+		}
+	}
+	return nil
 }
 
 // commitOutcome is the shared completion tail for the B effect path (C
@@ -1321,7 +1460,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs.put("op-ord-b", storedResult{Receipt: "r-er-10", BusinessReqID: "br-ord", EvaluationRev: "er-10"}); err != nil {
 		t.Fatal(err)
 	}
-	r, _, found := rs.lookupByBusinessRequest("br-ord")
+	r, _, found := rs.latestStoredRow("br-ord", nil)
 	if !found {
 		t.Fatal("L42 probe: no result found for br-ord")
 	}
@@ -1341,7 +1480,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs2.put("op-un-b", storedResult{Receipt: "r-er-1", BusinessReqID: "br-un", EvaluationRev: "er-1"}); err != nil {
 		t.Fatal(err)
 	}
-	r2, _, found2 := rs2.lookupByBusinessRequest("br-un")
+	r2, _, found2 := rs2.latestStoredRow("br-un", nil)
 	if !found2 || r2.EvaluationRev != "er-1" {
 		t.Fatalf("L42 probe: unparseable-revision case = %q (found=%v), want er-1 — an unparseable revision must sort LOWEST", r2.EvaluationRev, found2)
 	}
@@ -1360,7 +1499,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs3.put("op-pg-b", storedResult{Receipt: "r-er-1", BusinessReqID: "br-pg", EvaluationRev: "er-1"}); err != nil {
 		t.Fatal(err)
 	}
-	r3, _, found3 := rs3.lookupByBusinessRequest("br-pg")
+	r3, _, found3 := rs3.latestStoredRow("br-pg", nil)
 	if !found3 || r3.EvaluationRev != "er-1" {
 		t.Fatalf("R19 M-1 probe: prefix-garbage revision case = %q (found=%v), want er-1 — a prefix-garbage revision must sort LOWEST (strict full-string parse), not parse as its numeric prefix", r3.EvaluationRev, found3)
 	}
@@ -1431,7 +1570,7 @@ func TestT2Lookup_TieBreakDeterminism(t *testing.T) {
 	// underdog, so the silent-escape bound is (1/8)^500 ≈ 1e-451 (a
 	// 50-iteration loop would bound it at (1/8)^50 ≈ 7e-46).
 	for i := 0; i < 500; i++ {
-		r, opID, found := rs.lookupByBusinessRequest("br-tie")
+		r, opID, found := rs.latestStoredRow("br-tie", nil)
 		if !found {
 			t.Fatal("L43 probe: no result found for br-tie")
 		}
