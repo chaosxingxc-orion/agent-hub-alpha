@@ -481,7 +481,7 @@ func TestFormalResult_BusinessRequestLookupSkipsARowKeptForAFailedAttempt(t *tes
 	if err := h.store.setAside(keyOfO(t, o)); err != nil {
 		t.Fatalf("set the failed attempt's row aside: %v", err)
 	}
-	if r, key, found := h.store.lookupByBusinessRequest("br-boundary"); found {
+	if r, key, found := h.lookupByBusinessRequest("br-boundary"); found {
 		t.Fatalf("the lookup answered with the row kept for the failed attempt: receipt=%q key=%q",
 			r.Receipt, key)
 	}
@@ -688,5 +688,19 @@ func TestFormalResult_LaterAttemptsSealedToAFailedRowDoNotKeepIt(t *testing.T) {
 	if sealed, ok := h.store.get("try-2"); ok {
 		t.Fatalf("the attempt that was only sealed to the failed attempt's row still reads it: receipt=%q",
 			sealed.Receipt)
+	}
+}
+func TestBusinessRequestOmitsFailedWriterBeforeNextAttempt(t *testing.T) {
+	h := newT2Host(t, t.TempDir())
+	if out := h.adoptAndDispatchO("one", "er-1", "ev", digestHex('a'), "br", "failed-receipt", nil, w5O("0")); out.Status != "dispatched" {
+		t.Fatal(out)
+	}
+	if out := h.machine.MarkFailed("one"); out.Status != "failed" {
+		t.Fatal(out)
+	}
+	for _, host := range []*t2Host{h, h.reopen()} {
+		if row, _, found := host.lookupByBusinessRequest("br"); found {
+			t.Fatalf("published failed receipt %q", row.Receipt)
+		}
 	}
 }

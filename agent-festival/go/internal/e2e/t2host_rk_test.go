@@ -200,6 +200,16 @@ func TestT2R_StaleResultCorrection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if current, _, ok := h.lookupByBusinessRequest("br-t2r-corr"); !ok || current.Receipt != badReceipt {
+		t.Fatal("uncompleted correction displaced the completed original")
+	}
+	if out := h.machine.Dispatch("op-t2r-corr-fix", chainGrants()); out.Status != "dispatched" {
+		t.Fatal(out)
+	}
+	if out := h.machine.MarkCompleted("op-t2r-corr-fix"); out.Status != "completed" {
+		t.Fatal(out)
+	}
+
 	// READ 1: idempotency — same-key retry still returns the ORIGINAL result
 	// (the original operation op-t2r-corr is completed; its record is intact)
 	orig, ok := h.store.get("op-t2r-corr")
@@ -209,7 +219,7 @@ func TestT2R_StaleResultCorrection(t *testing.T) {
 
 	// READ 2: validity projection — the CURRENT valid result for this
 	// business request is the CORRECTION (er-2), not the original (er-1)
-	current, currentOp, found := h.store.lookupByBusinessRequest("br-t2r-corr")
+	current, currentOp, found := h.lookupByBusinessRequest("br-t2r-corr")
 	if !found {
 		t.Fatal("R-correction READ-2: no result found for the business request")
 	}
@@ -328,7 +338,7 @@ func TestT2K_NewTaskZeroModelCalls(t *testing.T) {
 
 	// A NEW task arrives — no prior operation, no prior result
 	brID := "br-t2k-new"
-	_, priorOp, priorFound := h.store.lookupByBusinessRequest(brID)
+	_, priorOp, priorFound := h.lookupByBusinessRequest(brID)
 	if priorFound {
 		t.Fatalf("K: prior result found for new task (op %q) — this should be a fresh task", priorOp)
 	}
@@ -430,7 +440,7 @@ func TestT2K_SimilarButDifferentTask(t *testing.T) {
 
 	// Task B is a DIFFERENT business request — it must NOT get task A's result
 	brB := "br-t2k-b"
-	_, _, found := h.store.lookupByBusinessRequest(brB)
+	_, _, found := h.lookupByBusinessRequest(brB)
 	if found {
 		t.Fatal("K-similar: a result was found for task B — similar tasks must not share results")
 	}

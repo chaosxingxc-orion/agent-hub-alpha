@@ -437,15 +437,25 @@ func (rs *resultStore) resolveLocked(handle string) (storedResult, string, bool)
 
 }
 
-// lookupByBusinessRequest finds the LATEST result for a business request
-// (the "current validity projection" — per 29-reconciliation §3.2, the
-// projection is a T2-layer function over results, not a machine state).
-func (rs *resultStore) lookupByBusinessRequest(brID string) (storedResult, string, bool) {
+// lookupByBusinessRequest projects only rows whose original writer completed.
+func (h *t2Host) lookupByBusinessRequest(brID string) (storedResult, string, bool) {
+	if h.machine.TornTail() {
+		return storedResult{}, "", false
+	}
+	return h.store.latestStoredRow(brID, func(key string, row storedResult) bool {
+		writer := row.AttemptID
+		if writer == "" {
+			writer = key
+		} // legacy rows keyed directly by operation
+		return h.machine.State(writer) == adopt.StateCompleted
+	})
+}
+
+// latestStoredRow orders persisted rows. The host supplies ledger eligibility
+// for business reads; store-only tests can inspect raw persisted rows.
+func (rs *resultStore) latestStoredRow(brID string, eligible func(string, storedResult) bool) (storedResult, string, bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	// The validity projection: the LATEST evaluation revision for this
-	// business request is the current valid result (per 29-reconciliation:
-	// "最新已采纳修订=当前有效").
 	// L42 fix: revision comparison is now numeric, not lexical (er-10 > er-2
 	// under lexical ordering — the old code would pick er-2 as "later").
 	// Iteration order is made deterministic by sorting keys (L43 fix).
@@ -455,7 +465,7 @@ func (rs *resultStore) lookupByBusinessRequest(brID string) (storedResult, strin
 	found := false
 	for _, opID := range sortedKeys(rs.data) {
 		r := rs.data[opID]
-		if r.BusinessReqID != brID || strings.HasPrefix(opID, asideRowPrefix) {
+		if r.BusinessReqID != brID || strings.HasPrefix(opID, asideRowPrefix) || (eligible != nil && !eligible(opID, r)) {
 			continue // a row kept for a failed attempt is not a valid result of the request
 		}
 		rev := revisionNumber(r.EvaluationRev)
@@ -1450,7 +1460,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs.put("op-ord-b", storedResult{Receipt: "r-er-10", BusinessReqID: "br-ord", EvaluationRev: "er-10"}); err != nil {
 		t.Fatal(err)
 	}
-	r, _, found := rs.lookupByBusinessRequest("br-ord")
+	r, _, found := rs.latestStoredRow("br-ord", nil)
 	if !found {
 		t.Fatal("L42 probe: no result found for br-ord")
 	}
@@ -1470,7 +1480,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs2.put("op-un-b", storedResult{Receipt: "r-er-1", BusinessReqID: "br-un", EvaluationRev: "er-1"}); err != nil {
 		t.Fatal(err)
 	}
-	r2, _, found2 := rs2.lookupByBusinessRequest("br-un")
+	r2, _, found2 := rs2.latestStoredRow("br-un", nil)
 	if !found2 || r2.EvaluationRev != "er-1" {
 		t.Fatalf("L42 probe: unparseable-revision case = %q (found=%v), want er-1 — an unparseable revision must sort LOWEST", r2.EvaluationRev, found2)
 	}
@@ -1489,7 +1499,7 @@ func TestT2Lookup_RevisionOrdering(t *testing.T) {
 	if err := rs3.put("op-pg-b", storedResult{Receipt: "r-er-1", BusinessReqID: "br-pg", EvaluationRev: "er-1"}); err != nil {
 		t.Fatal(err)
 	}
-	r3, _, found3 := rs3.lookupByBusinessRequest("br-pg")
+	r3, _, found3 := rs3.latestStoredRow("br-pg", nil)
 	if !found3 || r3.EvaluationRev != "er-1" {
 		t.Fatalf("R19 M-1 probe: prefix-garbage revision case = %q (found=%v), want er-1 — a prefix-garbage revision must sort LOWEST (strict full-string parse), not parse as its numeric prefix", r3.EvaluationRev, found3)
 	}
@@ -1560,7 +1570,7 @@ func TestT2Lookup_TieBreakDeterminism(t *testing.T) {
 	// underdog, so the silent-escape bound is (1/8)^500 ≈ 1e-451 (a
 	// 50-iteration loop would bound it at (1/8)^50 ≈ 7e-46).
 	for i := 0; i < 500; i++ {
-		r, opID, found := rs.lookupByBusinessRequest("br-tie")
+		r, opID, found := rs.latestStoredRow("br-tie", nil)
 		if !found {
 			t.Fatal("L43 probe: no result found for br-tie")
 		}
