@@ -27,12 +27,20 @@ def main() -> None:
 
     # The init CLI derives the default HOME directly. Use the public workspace
     # preparation function with an explicit path to preserve the user's home.
-    from jiuwenswarm.common.utils import get_agent_skills_dir, get_config_file, get_env_file, prepare_workspace
+    from jiuwenswarm.common.utils import get_agent_skills_dir, prepare_workspace
     prepare_workspace(overwrite=False, preferred_language="zh", workspace_dir=workspace)
     # The generated example .env is loaded with override=True by upstream.
     # Remove only its model stub assignments so the launching process owns all
     # model settings. Never replace them with actual model credentials.
-    env_path = get_env_file()
+    config_dir = workspace / "infra" / "config"
+    if not (config_dir / "config.yaml").is_file():
+        config_dir = workspace / "config"
+    config_path = config_dir / "config.yaml"
+    if not config_path.is_file() or not config_path.resolve().is_relative_to(workspace):
+        raise RuntimeError("WorkSwarm did not initialize a private configuration")
+    env_path = config_dir / ".env"
+    if not env_path.resolve().is_relative_to(workspace):
+        raise RuntimeError("WorkSwarm model environment must be in the private workspace")
     if env_path.exists():
         reserved = {"API_BASE", "API_KEY", "MODEL_NAME", "MODEL_PROVIDER", "ENDPOINT_PROFILE"}
         lines = env_path.read_text(encoding="utf-8").splitlines()
@@ -92,7 +100,6 @@ def main() -> None:
         raise SystemExit("Report planner installation rejected; no readiness claimed")
 
     yaml = YAML()
-    config_path = Path(get_config_file())
     data = yaml.load(config_path.read_text(encoding="utf-8"))
     data["progressive_tool_enabled"] = False
     # This isolated workspace is provisioned for environment-backed models;

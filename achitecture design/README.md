@@ -1,4 +1,5 @@
-> 当前接收状态：[R1—R6 接收与开放项](08-r1-r6-acceptance-and-open-items.md)。迁移后的当前方案仍为 07；V0 文件保留原文。
+> [版本架构索引](../docs/architecture/README.md)维护每次发布的架构快照和下一版规划。07 维护细粒度设计，08 保留 R1—R6 固定基线的验收记录。
+
 
 # NGA Architecture
 

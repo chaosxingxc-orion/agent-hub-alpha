@@ -24,6 +24,12 @@
 
 证据见缓存目录 `evidence/build-all.json`、`core-smoke.json`、`workswarm-image-smoke.json`、`experience-smoke.json`。`core-smoke.json` 与 `workswarm-image-smoke.json` 中的零模型调用仅描述对应脚本行为；体验检查使用真实模型，不作为 #16 的调用计数验收证据。
 
+## WorkSwarm 源码基线
+
+项目在 [GitHub](https://github.com/chaosxingxc-orion/jiuwenswarm/tree/agent-hub-alpha-v0.1.0) 和 [GitCode](https://gitcode.com/xingchao_ml/jiuwenswarm/tree/agent-hub-alpha-v0.1.0) 的 fork 都保留标签 `agent-hub-alpha-v0.1.0`。源码提交为 `1142e5fb3984a2b1bc6352669a464976e204b2dc`，目录树为 `1c51f842dee1da700c2d8e0bae2bab29e4bf4a37`。标签只标识 WorkSwarm 源码；复现 Hub 集成时还须使用该版的构建补丁、插件和协议依赖。构建默认按已发布的锁文件从上游获取指定提交。
+
+从项目 fork 取源码时，用 `git clone --branch agent-hub-alpha-v0.1.0 --depth 1 https://gitcode.com/xingchao_ml/jiuwenswarm.git`，再用 `git -C jiuwenswarm rev-parse HEAD` 与上述提交比对。后续升级在新候选上验证后另设版本标签。
+
 ## 构建
 
 在仓库根目录执行（Linux x86_64，Docker/Compose、Git、Python 3、uv 0.11.7）：
@@ -85,6 +91,24 @@ python3 agent-festival/go/cmd/credit-demo/deploy/demo.py --bus stop
 只停止 `agent-hub-issue16` 项目，保留命名数据卷。构建记录与验证证据写在缓存目录的 `evidence/` 下。
 
 后续由 W01/W06 提供公开年报材料、三个角色的业务逻辑、独立参考答案和核验工具，沿本次已接通的 Runtime/Bus 接口替换授信场景配置。
+
+### 一个数据目录只运行一个 Go 服务实例
+
+Go 服务启动时先对数据目录加锁：`/data/instance.lock`，操作系统的排它文件锁。加不上就退出，退出信息写明锁文件。锁在进程存活期间一直持有。进程退出或崩溃时，内核释放它，不留下过期的锁。
+
+- 同一个 `credit-data` 卷上再启动一个 Go 服务会被拒绝，即使它用别的端口。先停止原来的实例。
+- 运维工具若直接改写数据卷，不受这把锁约束。不要在 Go 服务运行时这样做。
+- 这是按 `o` 认领上线之前的过渡措施。之后它保留为兜底。
+
+### 节点执行身份：按 `o` 认领
+
+节点的持久身份是执行实例 `o`，四个分量（2026-11-30 裁决案 A）：`task_id`、`graph_version`、`node_path`、`iteration_path`。本宿主的映射：`task_id`=运行 ID，`graph_version`=计划键（`<计划ID>-v<版本>`），`node_path`=步骤 ID，`iteration_path`=`iteration:0`。四个分量的取值只在一处（`service.go` 的 `nodeExecutionOf`）：操作号是它们的摘要，账本身份的 `logical_execution` 是它们的结构化形式，两者同源。
+
+- 判断节点的采纳操作按 `o` 编码：同一节点同材料重提交返回同一事实（复用，不重复采纳）；同 `o` 异材料返回冲突；一条运行里两个判断节点各自独立采纳。
+- 采纳事件的账本身份带结构化的 `o`（`identity.logical_execution` 四栏）。采纳机把已采纳事件的身份盖到同一操作号的效果事件上，这些事件同带这一个 `o`。启动回放按身份全等把事件绑到快照请求。栏位改掉之后，启动对账过不了。未结束的运行被阻断。已结束的运行不改状态，带上对账标记。记录的原因分两种。账本检查器拒绝账本时，原因是 `LEDGER_UNREADABLE`。检查器放行时，回放拦下，原因是 `LEDGER_SNAPSHOT_MISMATCH`。检查器在打开账本时，把每个操作号的效果事件和控制事件，同该操作号的采纳事件比对。探针钉住五种情形。改成的值不合法，例如空串：检查器拒绝。账本里该操作号还有效果事件时，只改采纳事件，或只改一条效果事件：比对对不上，检查器拒绝。这些事件一起改成另一个合法值：比对一致，检查器放行，回放拦下。账本只有采纳事件，改采纳事件：没有事件可比对，检查器放行，回放拦下。
+- 正式结果一个 `o` 一份：结果已提交后重放读取，不重复调用模型。
+- 启动对账按同一身份核对：运行记录的决策必须与它 `o` 下的采纳事件全等；其余节点的采纳事件由回放与快照约束。快照与账本不一致时阻断，需人工核对。
+- 还没有做的两件，都等平台裁决。一是尝试号 `a` 与 `o` 没有分开：`operation_id` 现在装的是 `o` 的摘要，不是尝试号。二是代次 `e`（`execution_generation`）没有写。`graph_version` 取修订键还是计划摘要、`versions.policy` 的分槽，同样在裁决中；裁决落地时只改 `nodeExecutionOf` 一处。
 
 ## Agent Bus 操作与验收
 

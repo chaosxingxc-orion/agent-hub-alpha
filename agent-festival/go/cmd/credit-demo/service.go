@@ -23,21 +23,24 @@ import (
 )
 
 type Config struct {
-	BuilderHubEnabled  bool
-	BuilderPublication *builderPublicationConfig
-	Addr               string
-	DataDir            string
-	OrchestratorURL    string
-	PublicURL          string   // where browsers reach this service: a path behind the front proxy, e.g. /credit
-	Origins            []string // browser origins of the WorkSwarm UI; the MCP App may fetch /api/graph from them
-	MemberMCPURL       string
-	Model              string
-	SpecPath           string
-	LeaseSeconds       int
-	BusRegistryURL     string
-	BusRegistryToken   string
-	BusTenant          string
-	ScenarioDir        string // operator-imported approved scenario packages (*.json); built-in packages always load
+	H03Profile           *H03Profile
+	H03RuntimeCredential string
+	BuilderHubEnabled    bool
+	BuilderPublication   *builderPublicationConfig
+	BuilderBuild         *builderBuildClient
+	Addr                 string
+	DataDir              string
+	OrchestratorURL      string
+	PublicURL            string   // where browsers reach this service: a path behind the front proxy, e.g. /credit
+	Origins              []string // browser origins of the WorkSwarm UI; the MCP App may fetch /api/graph from them
+	MemberMCPURL         string
+	Model                string
+	SpecPath             string
+	LeaseSeconds         int
+	BusRegistryURL       string
+	BusRegistryToken     string
+	BusTenant            string
+	ScenarioDir          string // operator-imported approved scenario packages (*.json); built-in packages always load
 }
 
 // StepRec is the authoritative record of one blueprint step in a run.
@@ -104,10 +107,11 @@ type Run struct {
 }
 
 type State struct {
-	Plans    map[string][]*Plan `json:"plans"`
-	Runs     map[string]*Run    `json:"runs"`
-	NextPlan int                `json:"next_plan"`
-	NextRun  int                `json:"next_run"`
+	BuilderActions map[string]builderActionIntent `json:"builder_actions,omitempty"`
+	Plans          map[string][]*Plan             `json:"plans"`
+	Runs           map[string]*Run                `json:"runs"`
+	NextPlan       int                            `json:"next_plan"`
+	NextRun        int                            `json:"next_run"`
 	// Selections are the capability selection records plans were proposed from.
 	Selections    map[string]*SelectionRecord `json:"selections,omitempty"`
 	NextSelection int                         `json:"next_selection,omitempty"`
@@ -131,13 +135,43 @@ type Service struct {
 	lastSaved  []byte
 	storageErr error
 	writeState func(string, any) error
+	// instance is the data directory's lock, held from OpenService until
+	// Close. It is nil for a service built without opening a data directory.
+	instance *instanceLock
 }
 
+// OpenService opens cfg.DataDir for this process alone: the data directory's
+// instance lock is taken before any state is read, and it is released again
+// if opening fails, so a second service on one data directory is refused.
 func OpenService(cfg Config) (*Service, error) {
 	compose.RegisterGraph()
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "runs"), 0o755); err != nil {
 		return nil, err
 	}
+	lock, err := acquireInstanceLock(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	s, err := loadService(cfg)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	s.instance = lock
+	return s, nil
+}
+
+// Close releases the data directory's instance lock. Do not use the service
+// afterwards.
+func (s *Service) Close() error {
+	lock := s.instance
+	s.instance = nil
+	return lock.Close()
+}
+
+// loadService loads the catalog, the judgment spec and state.json and
+// reconciles adoptions. The caller holds the data directory's instance lock,
+// so each read here sees the latest write.
+func loadService(cfg Config) (*Service, error) {
 	if err := loadScenarioDir(cfg.ScenarioDir); err != nil {
 		return nil, err
 	}
@@ -274,10 +308,13 @@ func (s *Service) Propose(in ProposeInput) (*Plan, error) {
 	if pkg == nil {
 		return nil, fmt.Errorf("scenario %s is not loaded", defaultScenario)
 	}
+	if s.cfg.H03Profile != nil && (pkg.Package != s.cfg.H03Profile.Package.ID || sel == nil) {
+		return nil, fmt.Errorf("controlled engineering deployment only accepts its selected profile")
+	}
 	if err := checkAgents(pkg, in.Agents); err != nil {
 		return nil, err
 	}
-	res, team, err := s.compile(in.Agents)
+	res, team, err := s.compile(in.Agents, pkg)
 	if err != nil {
 		return nil, err
 	}
@@ -287,6 +324,9 @@ func (s *Service) Propose(in ProposeInput) (*Plan, error) {
 		p.Selection = &SelectionRef{ID: sel.ID, Digest: sel.Digest}
 	}
 	if p.Layers, err = layers(p.Steps); err != nil {
+		return nil, err
+	}
+	if err := s.h03Bind(p, sel); err != nil {
 		return nil, err
 	}
 	p.Precheck = precheck(p)
@@ -397,6 +437,12 @@ func (s *Service) Approve(planID string, version int, hash, user string, via *Vi
 	if !ok || p.Version != version {
 		return nil, fmt.Errorf("unknown plan version")
 	}
+	if s.cfg.H03Profile != nil && p.ExecutionBinding == nil {
+		return nil, fmt.Errorf("legacy adoption disabled in controlled profile deployment")
+	}
+	if err := s.h03Ready(p, false); err != nil {
+		return nil, err
+	}
 	if p.Hash != hash || planHash(p, s.cat.Hashes) != hash {
 		return nil, fmt.Errorf("the plan changed after it was shown — reload and review again")
 	}
@@ -419,6 +465,14 @@ func (s *Service) Approve(planID string, version int, hash, user string, via *Vi
 	defer s.mu.Unlock()
 	if s.storageErr != nil {
 		return nil, s.storageErr
+	}
+	if p.ExecutionBinding != nil {
+		if user == "" {
+			return nil, fmt.Errorf("authenticated approval required")
+		}
+		if err := s.h03Ready(p, true); err != nil {
+			return nil, err
+		}
 	}
 	if p.Selection != nil {
 		if rec := s.st.Selections[p.Selection.ID]; rec == nil || rec.Digest != p.Selection.Digest || rec.digest() != rec.Digest {
@@ -473,18 +527,19 @@ func (s *Service) RunForPlan(planID string) (*Run, bool) {
 // ---------- executor protocol (lease, steps, judgment, effect) ----------
 
 type Job struct {
-	RunID         string                    `json:"run_id"`
-	Token         string                    `json:"token"`
-	Epoch         int                       `json:"epoch"`
-	Mode          string                    `json:"mode"`
-	Team          []map[string]any          `json:"team"`
-	SpecDigest    string                    `json:"spec_digest"`
-	UserInput     string                    `json:"user_input"`
-	Members       map[string]map[string]any `json:"members"`
-	MemberMCPURL  string                    `json:"member_mcp_url"`
-	LeaseSeconds  int                       `json:"lease_seconds"`
-	GraphRevision string                    `json:"graph_revision"`
-	Model         string                    `json:"model"` // the run's bound model; the executor must run exactly this
+	ExecutionProfile string                    `json:"execution_profile,omitempty"`
+	RunID            string                    `json:"run_id"`
+	Token            string                    `json:"token"`
+	Epoch            int                       `json:"epoch"`
+	Mode             string                    `json:"mode"`
+	Team             []map[string]any          `json:"team"`
+	SpecDigest       string                    `json:"spec_digest"`
+	UserInput        string                    `json:"user_input"`
+	Members          map[string]map[string]any `json:"members"`
+	MemberMCPURL     string                    `json:"member_mcp_url"`
+	LeaseSeconds     int                       `json:"lease_seconds"`
+	GraphRevision    string                    `json:"graph_revision"`
+	Model            string                    `json:"model"` // the run's bound model; the executor must run exactly this
 }
 
 func newToken() string {
@@ -524,6 +579,19 @@ func (s *Service) LeaseAs(worker, executorModel string) (*Job, error) {
 		}
 		vs := s.st.Plans[r.PlanID]
 		p := vs[r.PlanVersion-1]
+		if s.cfg.H03Profile != nil && p.ExecutionBinding == nil {
+			continue
+		}
+		if p.ExecutionBinding != nil {
+			if err := s.h03Ready(p, false); err != nil || p.Hash != r.PlanHash || planHash(p, s.cat.Hashes) != p.Hash {
+				r.Status = "blocked"
+				r.Final = "adopted profile dependencies unavailable or changed"
+				if err := s.save(); err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		// A run whose bound spec cannot be resolved stops here, explicitly; it
 		// is never resumed under the currently published spec.
 		var spec *boundSpec
@@ -566,12 +634,19 @@ func (s *Service) LeaseAs(worker, executorModel string) (*Job, error) {
 		if err := s.save(); err != nil {
 			return nil, err
 		}
+		executionProfile := ""
+		if p.ExecutionBinding != nil {
+			executionProfile = p.ExecutionBinding.Profile
+		}
 		members := map[string]map[string]any{}
 		for _, a := range p.Agents {
-			e := expertByID(a.Expert)
+			e := p.expert(a.Expert)
 			m := map[string]any{"kind": e.Kind, "expert": e.ID, "name": e.Name, "tools": e.Tools}
 			if binding, ok := p.BusBindings[a.ID]; ok {
 				m["bus_binding"] = binding
+			}
+			if p.ExecutionBinding != nil {
+				m["node_contract"] = p.ExecutionBinding.NodeContracts[a.ID]
 			}
 			if e.Kind == "judge" {
 				var deps []string
@@ -596,10 +671,9 @@ func (s *Service) LeaseAs(worker, executorModel string) (*Job, error) {
 					q.Entity, q.Basis, period, strings.Join(q.Materials, "、"), q.Deliverable, p.Goal)
 			}
 		}
-		return &Job{RunID: r.ID, Token: r.Token, Epoch: r.Epoch, Mode: "graph", Team: p.Team, SpecDigest: p.SpecDigest,
+		return &Job{ExecutionProfile: executionProfile, RunID: r.ID, Token: r.Token, Epoch: r.Epoch, Mode: "graph", Team: p.Team, SpecDigest: p.SpecDigest,
 			UserInput: input,
-			Members:   members, MemberMCPURL: s.cfg.MemberMCPURL, LeaseSeconds: s.cfg.LeaseSeconds, GraphRevision: p.Key(),
-			Model: executorModel}, nil
+			Members:   members, MemberMCPURL: s.cfg.MemberMCPURL, LeaseSeconds: s.cfg.LeaseSeconds, GraphRevision: p.Key(), Model: executorModel}, nil
 	}
 	return nil, nil
 }
@@ -693,6 +767,12 @@ func (s *Service) fence(runID, token string) (*Run, error) {
 	r, ok := s.st.Runs[runID]
 	if !ok {
 		return nil, fmt.Errorf("unknown run")
+	}
+	if p := s.h03RunPlan(r); p != nil && p.ExecutionBinding != nil && (s.cfg.H03Profile == nil || p.ExecutionBinding.BusTenant != s.cfg.BusTenant) {
+		return nil, errFenced
+	}
+	if p := s.h03RunPlan(r); p != nil && s.cfg.H03Profile != nil && p.ExecutionBinding == nil {
+		return nil, errFenced
 	}
 	if token == "" || r.Token != token {
 		return nil, errFenced
@@ -833,6 +913,16 @@ func (s *Service) Done(runID, token string, skipped []string, final string, fail
 			return s.save()
 		}
 	}
+	if p := s.h03RunPlan(r); p != nil && p.ExecutionBinding != nil {
+		if len(skipped) > 0 {
+			return fmt.Errorf("required nodes cannot be skipped")
+		}
+		if failed == "" {
+			if err := s.h03DoneCheck(r, p, skipped); err != nil {
+				return err
+			}
+		}
+	}
 	for _, id := range skipped {
 		if st, ok := r.Steps[id]; ok && st.Status != "done" {
 			st.Status = "skipped"
@@ -888,6 +978,58 @@ func sha(parts ...string) string {
 		h.Write([]byte{0})
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// nodeExecution is the node execution instance o of one node in a run: the
+// four components of adjudication case A (2026-11-30) as this host maps them.
+type nodeExecution struct {
+	taskID        string
+	graphVersion  string
+	nodePath      string
+	iterationPath string
+}
+
+// nodeExecutionOf returns o for one node of the run's current plan. task_id is
+// the run, graph_version the plan key, node_path the step, iteration_path the
+// loop iteration. Every durable identity of a node execution is built here —
+// the adoption operation of a judge node, the remote call, the bound input —
+// so the component values are picked in one place, and the operation id and
+// the ledger's structured form of o derive from the same four values. The
+// graph_version value (the plan revision key, not the plan hash) is the host's
+// existing choice; the platform-side ruling on the component values is still
+// pending.
+func nodeExecutionOf(r *Run, p *Plan, node string) nodeExecution {
+	return nodeExecution{taskID: r.ID, graphVersion: p.Key(), nodePath: node, iterationPath: "iteration:0"}
+}
+
+// operationID is o as the operation id: the digest of its four components.
+func (o nodeExecution) operationID() string {
+	return sha(o.taskID, o.graphVersion, o.nodePath, o.iterationPath)
+}
+
+// logicalExecution is o in the ledger's structured form, a new value per call.
+// The adoption machine keeps the identity it is given, pointer fields
+// included, and stamps it on that operation's later effect events. A value
+// shared between requests would let a later request change the o that an
+// earlier operation's effect events carry. Those events would then differ
+// from its adopted event, and the ledger's attribution check would reject
+// the file on reopen.
+func (o nodeExecution) logicalExecution() *ledger.LogicalExecution {
+	return &ledger.LogicalExecution{TaskID: o.taskID, GraphVersion: o.graphVersion,
+		NodePath: o.nodePath, IterationPath: o.iterationPath}
+}
+
+// adoptionIdentity is the ledger identity of a judgment adoption. The business
+// request id stays per run (the outer dedup); the operation id and the
+// structured o both come from o. The generation e is not set: its semantics
+// are still to be ruled on.
+func adoptionIdentity(r *Run, o nodeExecution) ledger.Identity {
+	return ledger.Identity{
+		BusinessRequestID:  "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID),
+		EvaluationRevision: "er-1",
+		OperationID:        o.operationID(),
+		LogicalExecution:   o.logicalExecution(),
+	}
 }
 
 var effectGrants = []ledger.Grant{{Kind: "tool", Selector: "credit.apply", Actions: []string{"execute"}, Effect: "irreversible"}}
@@ -956,10 +1098,17 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		grants = effectGrants
 	}
 	q, _ := bs.spec["question"].(map[string]any)
-	op := "op-" + r.ID
+	plan := s.st.Plans[r.PlanID][r.PlanVersion-1]
+	o := nodeExecutionOf(r, plan, step)
+	identity := adoptionIdentity(r, o)
+	// A published legacy judgment keeps its original ledger key on retry.
+	// A newly executed node still gets its own structured identity.
+	if legacy := "op-" + r.ID; st.Status == "done" && m.State(o.operationID()) == "" && m.State(legacy) != "" {
+		identity.OperationID, identity.LogicalExecution = legacy, nil
+	}
 	req := &adopt.Request{
 		AdoptionVersion: adoptionVersion,
-		Identity:        ledger.Identity{BusinessRequestID: "br-" + strings.ToLower(r.CaseID) + "-" + strings.ToLower(r.ID), EvaluationRevision: "er-1", OperationID: op},
+		Identity:        identity,
 		Versions: ledger.Versions{Evidence: sha(evidence...), Rule: fmt.Sprintf("%v@%v", q["question_id"], q["spec_version"]),
 			Model: s.runModel(r), Readout: "risk-readout-1", Policy: r.PlanHash},
 		PayloadDigest:    digest,
@@ -984,7 +1133,18 @@ func (s *Service) Judgment(runID, token, step, raw string) (string, error) {
 		}
 		return "", fmt.Errorf("%w: %s", errAdoptionRejected, out.Detail)
 	}
-	r.Decision, r.DecisionOp = decision, op
+	if out.Status == "reused" {
+		prefix := "[step:" + step + "]\n"
+		if st.Status != "done" || st.Output != prefix+judgmentOutput(decision) {
+			s.storageErr = fmt.Errorf("%w: missing or inconsistent stored judgment for %q", errStorage, step)
+			return "", s.storageErr
+		}
+		if err := s.save(); err != nil {
+			return "", err
+		}
+		return strings.TrimPrefix(st.Output, prefix), nil
+	}
+	r.Decision, r.DecisionOp = decision, identity.OperationID
 	r.BusinessReq = req.Identity.BusinessRequestID
 	output := judgmentOutput(decision)
 	// Publish the adopted value and the reusable node result in one snapshot.
@@ -1110,6 +1270,9 @@ func (s *Service) ToolCall(runID, token, step, tool, arg string) (map[string]any
 	}
 	if err != nil {
 		return nil, err
+	}
+	if p := s.h03RunPlan(r); p != nil && p.ExecutionBinding != nil {
+		return nil, fmt.Errorf("engineering profile exposes no member tools")
 	}
 	st, ok := r.Steps[step]
 	if !ok {

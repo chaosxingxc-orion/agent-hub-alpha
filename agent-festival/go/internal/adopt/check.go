@@ -14,7 +14,7 @@ var SchemaPath = schemalib.FindSchema("adoption.schema.json")
 
 // schema is the fail-closed compile-once handle for the adoption schema.
 var schema = schemalib.NewLazy(
-	"https://agent-festival.local/schema/adoption/0.1.0", SchemaPath)
+	"https://agent-festival.local/schema/adoption/0.2.0", SchemaPath)
 
 // CheckRequest validates a request document against adoption.schema.json.
 // There are no cross-request rules: a request is a standalone document; the

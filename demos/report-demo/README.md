@@ -9,6 +9,7 @@ WorkSwarm 对话先消费目录和持久选择记录，再由真实规划模型�
 - [实际验证报告与未覆盖范围](VERIFICATION.md)
 - [接口、共享身份与跨语言契约](contracts/README.md)
 - [来源、贡献与依赖固定版本](source-manifest.json)
+- [W01 年报参考答案、反例与核对记录](../../demo/annual-report/README.md)
 
 运行配置、凭据、原始模型返回和年报文件留在被忽略的 .local/report-demo，不随代码提交。模型密钥通过环境变量或隐藏输入启动器提供。源码中的 prompts 和 SKILL.md 是运行资源，须随代码保留。
 

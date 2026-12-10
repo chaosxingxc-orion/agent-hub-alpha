@@ -43,12 +43,10 @@
       "paths": [
         "demo/annual-report"
       ],
-      "reason": "Material manifest and acceptance drafts; pending verification is never represented as independently verified.",
+      "reason": "W01 material manifest and reference report schema. Acceptance uses demo/annual-report/answers.json and counterexamples.json in the Hub checkout. Experts consume only the verified PDF projection.",
       "destinations": [
         "scenes/annual-report/source.json",
-        "scenes/annual-report/report.schema.json",
-        "scenes/annual-report/acceptance/answers.json",
-        "scenes/annual-report/acceptance/counterexamples.json"
+        "scenes/annual-report/report.schema.json"
       ]
     },
     {
@@ -70,10 +68,11 @@
       "version": "0.1.4"
     },
     {
-      "repository": "https://gitcode.com/openJiuwen/jiuwenswarm",
-      "sha": "1f168664259fcdc088c2af50afd786e513a7d026",
+      "repository": "https://github.com/chaosxingxc-orion/jiuwenswarm",
+      "sha": "1142e5fb3984a2b1bc6352669a464976e204b2dc",
       "use": "DEPENDENCY",
       "version": "0.2.8",
+      "tag": "agent-hub-alpha-v0.1.0",
       "qualified": false,
       "qualification": {
         "frontend_build": true,
@@ -81,11 +80,10 @@
         "actual_mcp_handshake": true,
         "real_model_chat": true,
         "catalog_to_candidate": true,
-        "mcp_app_iframe_and_live_projection": true,
-        "full_report_chain": true,
-        "same_conversation_restart_recovery": true
+        "workbench_plugin_live_projection": true,
+        "full_report_chain": true
       },
-      "reason": "Actual planning, four Runtime/Core experts, program check, test-account delivery and recorded Windows original-conversation restart recovery passed; independent acceptance and remaining Builder/fault/replaceability gates remain incomplete."
+      "reason": "Local WSL verified ordinary graph approval, four remote experts, controlled review, resume and byte-exact delivery. Independent acceptance and the Agent Ops/RDC drain scenario remain open."
     },
     {
       "repository": "https://github.com/yaojun01/agent-hub-alpha",

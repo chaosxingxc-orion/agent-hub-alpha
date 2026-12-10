@@ -2,6 +2,15 @@
 
 本轮内部收敛基于已发布接收基线 `0358acbad0ce1b0ce73772f31eda845057ba4dc5`，分支 `codex/report-demo-w03-w04`。下面分开记录内部收敛验证与既有接收基线；接收方已经固定的0358acb源码/制品仍可取得，不把本轮整理视为新的联合验收。运行入口见 [LOCAL-RUN](LOCAL-RUN.md)，接口见 [contracts](contracts/README.md)，依赖见 [source-manifest](source-manifest.json)。
 
+## 主线 W01 与稳定 WorkSwarm 复验（2026-12-10，WSL）
+
+基于主线 `b6092b5e`、年报候选 `88d4fbe` 及本次装配修复，使用 [WorkSwarm 稳定版 `1142e5fb`](https://github.com/chaosxingxc-orion/jiuwenswarm/tree/agent-hub-alpha-v0.1.0)、真实模型、Gateway/RDC、四位年报专家和独立云 PostgreSQL 测试 scope。Go 控制面从组合代码构建，Java 编排与专家复用本地已构建制品，其源码与上一固定验证版本相同。
+
+- 宿主前端构建、插件类型检查、构建和 8 项 Node 测试通过。模拟 RPC 的 6 项浏览器回归复跑通过。
+- 真实任务 `T-4919446f6469fe647df0bc17e7587f46` 从新对话生成 8 节点候选。批准前显示“按程序检查结果处理”、图版本 v1 和完整摘要；批准后 Go 可回查同一任务、图修订 `g1` 与摘要 `sha256:35771864200975c9fecd18edb3d92f2230f01d7a494e5a4ff90ae7b911609b76`。批准前远端调用数为 0。
+- 抽取和报告中的八项指标均与主线 [W01 核对记录](../../demo/annual-report/README.md) 的两期数值、单位、变化及引用页一致。程序转人工核验后，从插件进入可信页。本地测试操作员逐条核对四处提示均与 W01 原文行一致，再接受并继续原任务。
+- 原四条远端调用及远端任务号保持一致。最终状态为 `DELIVERED`，含一条核验、批准及交付记录，下载字节摘要为 `sha256:74599c457a932e2776f2467584c40fcf0f10b871923f6454c393b4482ef41807`，与被核验报告一致。核验及交付是本地技术证据，W02/W05 现场接收、W06/W07 签收和 #85 实例排空联验仍待完成。
+
 ## 年报 D2 人工核验门禁（2026-11-22，WSL）
 
 在 Ubuntu 26.04 WSL 中合入统一候选 `67fd5b0` 与年报 fork PR #1 的 `4004ab4`，用 WSL 内独立 PostgreSQL 18.6 验证。本轮以 WSL 为唯一验证环境。既有 D1 证据仍对应下文的固定版本。

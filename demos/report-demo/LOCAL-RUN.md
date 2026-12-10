@@ -72,7 +72,7 @@ Remove-Item Env:W04_APP_DSN -ErrorAction SilentlyContinue
 Remove-Item Env:W04_MIGRATOR_DSN -ErrorAction SilentlyContinue
 ```
 
-脚本生成随机服务凭据，下载固定公开 PDF，验证 SHA256、字节数、368 页，并抽取 PDF 第 14–16 页。已有配置会保留，不重置数据库账号或密码。重复执行用于核对材料，不会把 `acceptance/answers.json` 注入专家。
+脚本生成随机服务凭据，下载固定公开 PDF，验证 SHA256、字节数、368 页，并抽取 PDF 第 14–16 页。已有配置会保留，不重置数据库账号或密码。重复执行用于核对材料。业务验收使用主仓 [W01 参考答案与反例](../../demo/annual-report/README.md)，专家只读已校验的原文投影。
 
 既有 PDF 的重提取命令：
 
