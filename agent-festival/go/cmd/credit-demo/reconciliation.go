@@ -35,10 +35,15 @@ func (s *Service) reconcileAdoptions() error {
 	var records []reconcileRecord
 	backups := s.reconciliationBackups()
 	for _, r := range s.st.Runs {
-		issue := s.checkAdoptionSnapshot(r)
 		from := r.Status
 		record := func(b *BlockReason) {
 			records = append(records, reconcileRecord{Run: r.ID, From: from, To: r.Status, Cause: b.Cause, Note: b.Note, Source: b.Source, Disposition: b.Disposition})
+		}
+		// Formal records lead the ledger and the snapshot. The startup check
+		// brings both up to date with them, then judges the run.
+		issue, err := s.checkAtStartup(r, record)
+		if err != nil {
+			return fmt.Errorf("persist startup reconciliation: %w", err)
 		}
 		ledger := "runs/" + r.ID + "/adopt.jsonl"
 		if r.Status == "blocked" && blockReasonOf(r).Code == "RECONCILIATION_REQUIRED" {
