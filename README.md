@@ -2,7 +2,7 @@
 
 **面向企业核心业务的下一代智能体架构研究与参考实现。** 基于 openJiuwen 演进，结合 Jev 类决策模型与 Agentic Model，让智能体的判断、执行和持续改进具备明确的业务语义、控制边界与工程证据。
 
-[GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [任务状态与团队协作](#任务状态与团队协作) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
+[GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [任务状态与团队协作](#任务状态与团队协作) · [双平台编号对照](#github-与-gitcode-的编号怎么读) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
 
 ## 单流程参考架构
 
@@ -51,6 +51,24 @@ S2 可提出候选图或重规划，图的实质变更须由框架重新采纳�
 > **回填格式**　事项与范围｜提供方 → 接收方｜当前状态｜版本、环境与证据｜验收人｜下一步、负责人和时间
 
 例如，授信回放修复可写“原操作号回归通过，已合入主线”，附合并提交。授信组合候选则写“模拟银行用例通过，W05 原环境日志待补交，现场待验收”。这两句可以同时成立。[回放修复 #89](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/89) · [授信联合验收 #90](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/90)
+
+### GitHub 与 GitCode 的编号怎么读
+
+两个平台独立分配编号。跨平台发消息时写 **项目名（跨仓时）＋平台＋对象类型＋编号＋链接**。讨论设计用 Issue，评审代码用 GitHub PR 或 GitCode MR。表中的每一行对应同一个协作对象，两列都可点开。
+
+| 事项 | GitHub | GitCode |
+| --- | --- | --- |
+| 原单流程架构讨论（已归档） | [Issue #4](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/4) | [Issue #2](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/2) |
+| 跨团队架构契约（后续讨论入口） | [Issue #91](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/91) | [Issue #35](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/35) |
+| 年报 D2 候选 | [PR #69](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/69) | [MR !53](https://gitcode.com/xingchao_ml/agent-hub-alpha/pull/53) |
+| 授信正式记录与恢复 | [PR #87](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/87) | [MR !51](https://gitcode.com/xingchao_ml/agent-hub-alpha/pull/51) |
+| 授信联合验收候选 | [PR #90](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/90) | [MR !54](https://gitcode.com/xingchao_ml/agent-hub-alpha/pull/54) |
+
+**如何找到该回复的单。** 镜像标题中的 `[GitHub PR #…]` 或 `[GitCode MR #…]` 指向来源，正文的 `Source` 提供原帖链接。两边任选一处回复一次，桥接程序保留作者与来源。交接卡同时贴两端链接；代码验收再写本次核对的候选提交 SHA 和目标分支。只有一端链接时，先贴来源并注明“镜像待同步”，不要按同号猜测或重复开单。
+
+**镜像、替换和吸收分别表示什么？** 年报 PR #69 更换目标分支后，GitCode 旧 [MR !43](https://gitcode.com/xingchao_ml/agent-hub-alpha/pull/43) 已归档，评审继续在 !53。授信 !51 的工作被联合候选 !54 吸收，两单各有自己的评审和合入状态。要确认某项是否已合入，查 GitHub PR 的合并记录，并核对对应提交是否已进入两端 `main`；要确认是否已发布，再查版本标签。
+
+**更新何时可见？** GitHub 事件触发同步，GitCode 变更按五分钟计划轮询，实际可见时间受排队和平台响应影响。若两端版本或目标分支不符，请注明两端链接、所见 SHA/目标分支和核对时间，以来源单继续讨论，待同版后签收。复制的评论保留来源，批准与合并由维护方在最终集成端 GitHub 执行；负责人、标签和附件需在交付卡中给出可访问的出处。[同步运行记录](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml) · [桥接范围与故障处理](.github/GITCODE-MIRROR.md)
 
 ### 业务任务如何报状态
 
