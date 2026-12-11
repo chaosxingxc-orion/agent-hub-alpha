@@ -129,7 +129,7 @@ func (s *Service) h03Bind(p *Plan, rec *SelectionRecord) error {
 	if rec == nil || rec.Outcome != "graph" || rec.Digest != rec.digest() {
 		return fmt.Errorf("profile requires intact original selection")
 	}
-	if len(p.Agents) > 16 || len(p.Agents) < 2 || len(p.Agents) > 16 || len(p.Agents) != len(rec.Selection) {
+	if len(p.Agents) < 2 || len(p.Agents) > 16 || len(p.Agents) != len(rec.Selection) {
 		return fmt.Errorf("finite profile requires the complete selected team")
 	}
 	snapshot, err := rfc8785.Canonicalize(jsonDoc(pkg))
