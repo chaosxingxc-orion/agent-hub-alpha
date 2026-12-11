@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func main() {
@@ -53,6 +54,16 @@ func main() {
 	s, err := OpenService(cfg)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if envOr("CREDIT_BANK_TRACE", "") == "1" {
+		s.bank.trace = log.Default()
+	}
+	if raw := envOr("CREDIT_BANK_TERMINAL_DELAY", ""); raw != "" {
+		delay, err := time.ParseDuration(raw)
+		if err != nil || delay <= 0 {
+			log.Fatalf("CREDIT_BANK_TERMINAL_DELAY must be a positive duration, got %q", raw)
+		}
+		s.bank.TerminalDelay = delay
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", mcpHandler(s.plannerServer()))

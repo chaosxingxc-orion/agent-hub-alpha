@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -38,7 +39,7 @@ func TestReplyAfterSecondJudgmentReplaysOriginalOperation(t *testing.T) {
 	}
 	select {
 	case err := <-done:
-		if err != nil {
+		if !errors.Is(err, errCallConflict) {
 			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):

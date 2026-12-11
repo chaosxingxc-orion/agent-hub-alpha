@@ -204,7 +204,8 @@ func (s *Service) graph(p *Plan, withVerify bool) (*Graph, error) {
 					n.Status = "reused"
 				}
 				n.Output = clip(strings.TrimSpace(stripStepTag(rec.Output)), 240)
-				if rec.Status == "running" || rec.Status == "waiting" || rec.Status == "unknown" {
+				if rec.Status == "running" || rec.Status == "waiting" || rec.Status == "unknown" ||
+					(rec.Status == "blocked" && e.Kind == "effect" && rec.Call == nil) {
 					n.Activity = rec.Activity
 				}
 				if c := rec.Call; c != nil {
@@ -232,6 +233,11 @@ func (s *Service) graph(p *Plan, withVerify bool) (*Graph, error) {
 			g.Run.Decision = fmt.Sprint(run.Decision["level"])
 		}
 		g.Run.Blocked = blockReasonOf(run)
+		if b := g.Run.Blocked; b != nil && b.Code == "POLICY_REJECTED" && b.Confirmation == nil {
+			if bound, err := s.pendingCreditConfirmation(run); err == nil {
+				b.Confirmation = &bound
+			}
+		}
 		if run.Reconciliation != nil {
 			c := *run.Reconciliation
 			g.Run.Reconciliation = &c

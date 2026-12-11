@@ -85,6 +85,7 @@ const (
 	FailureRequest  FailureKind = "invalid_request"
 	FailureConflict FailureKind = "input_conflict"
 	FailureStorage  FailureKind = "storage_unavailable"
+	FailurePolicy   FailureKind = "policy_rejected"
 	FailureState    FailureKind = "state_rejected"
 )
 
@@ -370,7 +371,7 @@ func (m *Machine) dispatchGated(op string, liveGrants []ledger.Grant, observedDi
 	// falsified lossy-but-safe posture. No state change, no external
 	// effect, until repair and re-Open.
 	if m.tornTail {
-		return Outcome{Status: "rejected",
+		return Outcome{Status: "rejected", Failure: FailureStorage,
 			Detail: fmt.Sprintf("durable form %s ends in a torn tail (external damage): no state change and no execution permission until the file is repaired and the machine is re-Opened", m.path)}
 	}
 	st, ok := m.ops[op]
@@ -389,7 +390,11 @@ func (m *Machine) dispatchGated(op string, liveGrants []ledger.Grant, observedDi
 		return m.refuse(st, fmt.Sprintf("conditional commit rejected (E6/C4): the caller observed dispatch seq %d but the operation has no dispatch event (version -1) — the observation was never this operation's version", observedDispatchSeq))
 	}
 	if !GrantsCover(liveGrants, st.grants) {
-		return m.refuse(st, "live grant set no longer covers the grants pinned at decision time (revocation check, 14-A4)")
+		out := m.refuse(st, "live grant set no longer covers the grants pinned at decision time (revocation check, 14-A4)")
+		if out.Event != nil {
+			out.Failure = FailurePolicy
+		}
+		return out
 	}
 	// R31 M-2: the R30 detail split's two non-fresh arms were DEAD CODE —
 	// an adopted operation has no dispatch event (no back-edge in the
@@ -527,7 +532,7 @@ func (m *Machine) commit(st *opState, to State, detail string) Outcome {
 		Outcome:        ledger.Outcome{Status: string(to), Detail: detail},
 	}
 	if err := m.append(ev); err != nil {
-		return Outcome{Status: "rejected", Detail: "ledger append failed: " + err.Error()}
+		return Outcome{Status: "rejected", Failure: FailureStorage, Detail: "ledger append failed: " + err.Error()}
 	}
 	st.state = to
 	m.seq = ev.ArbitrationSeq
@@ -560,7 +565,7 @@ func (m *Machine) refuse(st *opState, detail string) Outcome {
 		Outcome:        ledger.Outcome{Status: "rejected", Detail: detail},
 	}
 	if err := m.append(ev); err != nil {
-		return Outcome{Status: "rejected", Detail: detail + " (refusal not recorded: " + err.Error() + ")"}
+		return Outcome{Status: "rejected", Failure: FailureStorage, Detail: detail + " (refusal not recorded: " + err.Error() + ")"}
 	}
 	m.seq = ev.ArbitrationSeq
 	return Outcome{Status: "rejected", Detail: detail, Event: ev}
