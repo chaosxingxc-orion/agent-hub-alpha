@@ -2,7 +2,7 @@
 
 **面向企业核心业务的下一代智能体架构研究与参考实现。** 基于 openJiuwen 演进，结合 Jev 类决策模型与 Agentic Model，让智能体的判断、执行和持续改进具备明确的业务语义、控制边界与工程证据。
 
-[GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
+[GitHub](https://github.com/chaosxingxc-orion/agent-hub-alpha) · [GitCode](https://gitcode.com/xingchao_ml/agent-hub-alpha) · [架构讨论](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/1) · [GitCode 讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/1) · [任务状态与团队协作](#任务状态与团队协作) · [同步状态](https://github.com/chaosxingxc-orion/agent-hub-alpha/actions/workflows/sync-gitcode.yml)
 
 ## 单流程参考架构
 
@@ -30,6 +30,40 @@ flowchart LR
 S2 可提出候选图或重规划，图的实质变更须由框架重新采纳。S1/Jev 是针对限定证据和版本化语义规约的判断端口，真实模型留在研究范围。上述契约是组件的交接目标。已发布的范围见下文的锁版架构；锁版后，回放操作号和文件参考宿主查询已分别合入，授信同一请求的联合候选仍待现场验收。[回放修复](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/89) · [结果查询修复](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/88) · [授信联验](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/90)
 
 跨团队接口、首个共同验收环境及业务终态映射在新议题讨论。[GitHub #91](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/91) · [GitCode #35](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/35) · [原架构讨论](https://gitcode.com/xingchao_ml/agent-hub-alpha/issues/2)
+
+## 任务状态与团队协作
+
+**接受方案、接收交付物、验收通过、合入主线是四件可以分别核对的事。** 阅读 issue、PR 或 MR 时，先看这句话说的是哪一项、谁作的决定、依据是什么。运行中的业务任务则用任务号和运行状态描述。
+
+### 团队如何交接一项工作
+
+| 要回答的问题 | 统一用语 | 谁更新，凭什么更新 |
+| --- | --- | --- |
+| 对方案达成了什么决定？ | 待讨论、已采纳、需修改、暂缓 | 有裁决权的负责人逐项回复建议，写明决定和理由。“接受”用于方案意见，正文优先写“已采纳”。 |
+| 谁接手了哪份交付物？ | 待交付、已提交待接收、已接收待验收、待补交 | 提供方提交接口、制品或证据及其版本。接收方确认拿到的具体条目并能定位版本后标记“已接收”；缺件逐项列出。 |
+| 交付是否满足约定？ | 待验收、验收通过、验收未通过 | 约定的验收人按用例回填环境、预期、实测和证据。缺少现场数据写“现场待验收”；实测与预期冲突写“验收未通过”，附反例。 |
+| 代码到了哪里？ | 候选、已合入主线、已发布 | 候选附 PR/MR 和提交；维护方合并后附主线提交；发布后附标签。组件通过的验收以该组件、版本和环境为限。 |
+
+**“部分接受”** 指一组建议中只有若干项获采纳。写成“方案 A 已采纳；方案 B 需修改，由谁在何时给出修订”。**“部分接收”** 指约定的多件交付物中，接收方只确认收到其中几件。写成“接口说明 v2 已接收待验收；现场调用日志待补交”。如果两件都已收到而只有一件通过，应写“接口用例验收通过；现场用例验收未通过或待验收”，按实际情况二选一。对单项给出明确状态，汇总时列出分项。
+
+在 issue 中由提供方提交交付卡，接收方确认版本，验收人回填结论，维护方记录合并或发布位置。接口双方分别写明生产方和消费方。等待期间写明所缺输入、下一步由谁处理和预计时间（含时区）；时间未约定时写“待负责人确认”。关闭议题时，列明本单范围内已完成的条目，并链接仍继续跟踪的事项。
+
+> **回填格式**　事项与范围｜提供方 → 接收方｜当前状态｜版本、环境与证据｜验收人｜下一步、负责人和时间
+
+例如，授信回放修复可写“原操作号回归通过，已合入主线”，附合并提交。授信组合候选则写“模拟银行用例通过，W05 原环境日志待补交，现场待验收”。这两句可以同时成立。[回放修复 #89](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/89) · [授信联合验收 #90](https://github.com/chaosxingxc-orion/agent-hub-alpha/pull/90)
+
+### 业务任务如何报状态
+
+下表是协作者阅读日志、展示和联验记录时的统一口径。各 Demo 保留原始状态字段，展示时同时注明任务号、对象、状态来源和更新时间。
+
+| 对象 | 如何表述 | 何时可以更新 |
+| --- | --- | --- |
+| 业务任务 | 待执行、执行中、等待、受阻、成功、失败、已取消 | 等待时注明事件，如补材、人工核验、远端回执或对账。受阻时写明需要解除的门禁，如撤权后需重新确认。只有获准图要求的节点及交付条件都满足才能报成功；失败和取消均须有对应终态依据。 |
+| 逻辑节点 | 待执行、执行中、等待、完成、失败、按图跳过 | 完成时关联本节点正式产物或终态回执；跳过时关联获准分支。可单列“已完成 3/4 个节点”作为进度。 |
+| 一次远端调用 | 派发中、已受理待回执、结果未知、完成、失败 | “已受理”须有受理凭据。请求可能已发出但最终回执缺失时记 UNKNOWN，按原请求对账；重复查询和重新提交分别计数。 |
+| 服务实例 | 登记中、活跃、排空中、已移除 | 读取实例生命周期，另列就绪度和健康度。实例排空时，新任务避开该实例，已受理请求继续按原身份核对。 |
+
+例如，年报的三个专家已交付、第四个抽取请求丢失最终回执，可以同时显示“任务等待对账、抽取节点等待正式产物、原调用结果未知、受理实例排空中”。实际受理实例尚无证据时显示“未采集”。此时团队可以接收三份材料，整份年报仍等待约定的核验与交付。[四层状态定义](docs/architecture/node-states-and-agent-ops.md) · [年报联验 #85](https://github.com/chaosxingxc-orion/agent-hub-alpha/issues/85)
 
 ## 锁定架构与 AI 阅读入口
 
